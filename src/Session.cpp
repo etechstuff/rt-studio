@@ -350,8 +350,12 @@ te::AudioTrack* Session::addTrack (TrackKind kind, juce::String name, te::Plugin
             if (t != track.get() && getKind (*t) == kind)
                 ++count;
 
-        static const char* prefixes[] = { "Audio", "Stereo", "Keys", "MIDI", "Aux In" };
-        name = juce::String (prefixes[(int) kind]) + " " + juce::String (count);
+        static const char* prefixes[] = { "Audio", "Stereo", "Keys", "MIDI", "Aux" };
+        name = juce::String (prefixes[(int) kind]);
+
+        // Aux tracks are simply "Aux" (click the name to call it whatever you like).
+        if (kind != TrackKind::auxInput || count > 1)
+            name << " " << count;
     }
 
     track->setName (name);

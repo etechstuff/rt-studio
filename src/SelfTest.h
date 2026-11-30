@@ -100,6 +100,7 @@ inline bool runSelfTest (te::Engine& engine, juce::File dir)
     check (midiTrack != nullptr && Session::getKind (*midiTrack) == TrackKind::midi, "add MIDI track");
     check (auxTrack != nullptr && Session::getKind (*auxTrack) == TrackKind::auxInput && s.isMonitoring (*auxTrack),
            "add aux input track (monitoring always on)");
+    check (auxTrack != nullptr && auxTrack->getName() == "Aux", "aux track is simply named \"Aux\"");
     s.setArmed (*auxTrack, true);
     check (! s.isArmed (*auxTrack), "aux input can't be record-armed");
 
@@ -343,7 +344,7 @@ inline void takeScreenshots (MainComponent& main, const juce::File& outBase)
     tracks[2]->setName ("Funk Keys");
 
     s.addTrack (TrackKind::midi, "Ext Synth");
-    s.addTrack (TrackKind::auxInput, "Talk Box In");
+    s.addTrack (TrackKind::auxInput);
 
     s.insertPlugin (*tracks[0], s.createBuiltIn (te::EqualiserPlugin::xmlTypeName), 0);
     s.insertPlugin (*tracks[0], s.createBuiltIn (te::CompressorPlugin::xmlTypeName), 1);

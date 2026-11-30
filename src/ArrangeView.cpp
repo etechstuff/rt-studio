@@ -503,9 +503,18 @@ public:
         kind = Session::getKind (*track);
 
         nameLabel.setFont (Theme::font (Theme::fontLarge, true));
-        nameLabel.setEditable (false, true, false);
-        nameLabel.onTextChange = [this] { track->setName (nameLabel.getText()); };
-        nameLabel.setInterceptsMouseClicks (false, false);
+        nameLabel.setEditable (true, true, false);
+        nameLabel.setTooltip ("Click to rename");
+        nameLabel.onEditorShow = [this] { ctx.session.selection.selectOnly (track.get()); };
+        nameLabel.onTextChange = [this]
+        {
+            auto n = nameLabel.getText().trim();
+
+            if (n.isNotEmpty())
+                track->setName (n);
+            else
+                nameLabel.setText (track->getName(), juce::dontSendNotification);
+        };
         addAndMakeVisible (nameLabel);
 
         kindLabel.setFont (Theme::font (Theme::fontSmall - 1.0f, true));
@@ -620,19 +629,18 @@ public:
     void paint (juce::Graphics& g) override
     {
         const bool selected = ctx.session.selection.isSelected (track.get());
-        g.fillAll (selected ? Theme::panelLight : Theme::panel);
+        g.fillAll (Theme::background);
+
+        auto face = getLocalBounds().toFloat().reduced (3.0f, 2.5f);
+        Theme::drawRaisedPanel (g, face, selected ? Theme::panelLight : Theme::panel, 5.0f);
 
         g.setColour (track->getColour());
-        g.fillRect (0, 0, 7, getHeight());
-
-        g.setColour (juce::Colours::black.withAlpha (0.5f));
-        g.fillRect (0, getHeight() - 1, getWidth(), 1);
-        g.fillRect (getWidth() - 1, 0, 1, getHeight());
+        g.fillRoundedRectangle (face.reduced (3.0f).removeFromLeft (6.0f), 2.0f);
 
         if (selected)
         {
-            g.setColour (Theme::selection.withAlpha (0.8f));
-            g.drawRect (getLocalBounds().withTrimmedLeft (7), 1);
+            g.setColour (Theme::selection.withAlpha (0.9f));
+            g.drawRoundedRectangle (face.reduced (1.0f), 5.0f, 1.5f);
         }
 
         if (isThru && Session::isMidiKind (kind))
@@ -649,7 +657,7 @@ public:
 
     void resized() override
     {
-        auto r = getLocalBounds().withTrimmedLeft (12).reduced (0, 5).withTrimmedRight (6);
+        auto r = getLocalBounds().withTrimmedLeft (15).reduced (0, 7).withTrimmedRight (10);
         meter.setBounds (r.removeFromRight (12));
         r.removeFromRight (6);
 

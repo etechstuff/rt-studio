@@ -21,7 +21,7 @@ public:
 
     std::function<void()> onOpenPluginManager;
 
-    static constexpr int stripWidth = 124;
+    static constexpr int stripWidth = 132;
 
 private:
     Session& session;

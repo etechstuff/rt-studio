@@ -153,7 +153,26 @@ public:
 
         nameLabel.setFont (Theme::font (Theme::fontNormal, true));
         nameLabel.setJustificationType (juce::Justification::centred);
-        nameLabel.setText (isMaster() ? juce::String ("MASTER") : track->getName(), juce::dontSendNotification);
+        nameLabel.setText (isMaster() ? juce::String ("Master") : track->getName(), juce::dontSendNotification);
+        nameLabel.setColour (juce::Label::backgroundColourId, juce::Colours::black.withAlpha (0.35f));
+        nameLabel.setColour (juce::Label::outlineColourId, juce::Colours::black.withAlpha (0.5f));
+
+        if (! isMaster())
+        {
+            nameLabel.setEditable (true, true, false);
+            nameLabel.setTooltip ("Click to rename");
+            nameLabel.onEditorShow = [this] { session.selection.selectOnly (track.get()); };
+            nameLabel.onTextChange = [this]
+            {
+                auto n = nameLabel.getText().trim();
+
+                if (n.isNotEmpty())
+                    track->setName (n);
+                else
+                    nameLabel.setText (track->getName(), juce::dontSendNotification);
+            };
+        }
+
         addAndMakeVisible (nameLabel);
 
         kindLabel.setFont (Theme::font (Theme::fontSmall - 2.0f, true));
@@ -250,7 +269,7 @@ public:
 
         if (! isMaster())
         {
-            if (nameLabel.getText() != track->getName())
+            if (! nameLabel.isBeingEdited() && nameLabel.getText() != track->getName())
                 nameLabel.setText (track->getName(), juce::dontSendNotification);
 
             muteButton.setToggleState (track->isMuted (false), juce::dontSendNotification);
@@ -277,42 +296,55 @@ public:
 
     void paint (juce::Graphics& g) override
     {
-        auto r = getLocalBounds();
-        g.setColour (isMaster() ? Theme::panelLight : Theme::panel);
-        g.fillRect (r.reduced (2, 0));
+        auto face = getLocalBounds().toFloat().reduced (3.0f, 2.0f);
+        Theme::drawRaisedPanel (g, face, isMaster() ? Theme::panelLight : Theme::panel);
 
+        // colour cap at the top of the strip
+        auto capStrip = face.reduced (4.0f).removeFromTop (6.0f);
         g.setColour (isMaster() ? Theme::accent : track->getColour());
-        g.fillRect (r.reduced (2, 0).removeFromTop (6));
+        g.fillRoundedRectangle (capStrip, 2.0f);
 
         if (! isMaster() && session.selection.isSelected (track.get()))
         {
             g.setColour (Theme::selection);
-            g.drawRect (r.reduced (2, 0), 2);
+            g.drawRoundedRectangle (face.reduced (1.0f), 6.0f, 2.0f);
         }
 
         g.setColour (Theme::textDim);
         g.setFont (Theme::font (Theme::fontSmall - 2.0f, true));
         g.drawText ("INSERTS", insertsTitle, juce::Justification::centredLeft);
+        g.drawText ("PAN", insertsTitle.withY (pan.getY() - 2).withHeight (12), juce::Justification::centredLeft);
 
-        // fader scale
-        g.setFont (Theme::font (Theme::fontSmall - 3.0f));
+        // recessed fader well
+        auto well = fader.getBounds().getUnion (meter.getBounds()).toFloat().expanded (4.0f, 2.0f);
+        g.setColour (juce::Colours::black.withAlpha (0.22f));
+        g.fillRoundedRectangle (well, 4.0f);
+        g.setColour (juce::Colours::white.withAlpha (0.12f));
+        g.drawLine (well.getX() + 4.0f, well.getBottom(), well.getRight() - 4.0f, well.getBottom(), 1.0f);
 
-        for (float db : { 6.0f, 0.0f, -6.0f, -12.0f, -24.0f, -48.0f })
+        // fader scale, lined up with the cap's index line
+        g.setFont (Theme::font (Theme::fontSmall - 3.0f, true));
+
+        for (float db : { 6.0f, 0.0f, -5.0f, -10.0f, -20.0f, -30.0f, -40.0f, -60.0f })
         {
-            auto prop = te::decibelsToVolumeFaderPosition (db);
-            auto y = fader.getY() + 8 + (int) ((1.0f - prop) * (float) (fader.getHeight() - 16));
-            g.setColour (Theme::textDim.withAlpha (0.8f));
+            const auto prop = te::decibelsToVolumeFaderPosition (db);
+            const auto y = (float) fader.getY() + (float) fader.getPositionOfValue (prop);
+            const bool unity = db == 0.0f;
+
+            g.setColour (unity ? Theme::accent : Theme::text.withAlpha (0.75f));
+            g.fillRect ((float) fader.getX() + 2.0f, y - 0.5f, 7.0f, unity ? 2.0f : 1.0f);
+            g.fillRect ((float) fader.getRight() - 9.0f, y - 0.5f, 7.0f, unity ? 2.0f : 1.0f);
             g.drawText (db > 0 ? "+" + juce::String ((int) db) : juce::String ((int) db),
-                        fader.getRight() - 2, y - 6, 22, 12, juce::Justification::centredLeft);
+                        fader.getRight() + 1, (int) y - 6, 22, 12, juce::Justification::centredLeft);
         }
     }
 
     void resized() override
     {
-        auto r = getLocalBounds().reduced (6, 4);
-        r.removeFromTop (6);
+        auto r = getLocalBounds().reduced (9, 8);
+        r.removeFromTop (8);
 
-        nameLabel.setBounds (r.removeFromTop (22));
+        nameLabel.setBounds (r.removeFromTop (24).reduced (2, 0));
         kindLabel.setBounds (r.removeFromTop (14));
 
         if (! isMaster())
@@ -328,8 +360,8 @@ public:
             r.removeFromTop (2);
         }
 
-        r.removeFromTop (6);
-        pan.setBounds (r.removeFromTop (44).withSizeKeepingCentre (44, 44));
+        r.removeFromTop (8);
+        pan.setBounds (r.removeFromTop (62).withSizeKeepingCentre (62, 62));
         panLabel.setBounds (r.removeFromTop (16));
 
         if (! isMaster())
@@ -349,10 +381,10 @@ public:
         peakLabel.setBounds (bottom);
 
         r.removeFromBottom (4);
-        auto faderArea = r;
-        meter.setBounds (faderArea.removeFromRight (22));
+        auto faderArea = r.reduced (0, 2);
+        meter.setBounds (faderArea.removeFromRight (18));
         faderArea.removeFromRight (2);
-        fader.setBounds (faderArea.withTrimmedRight (20));
+        fader.setBounds (faderArea.withTrimmedRight (24));
     }
 
     void mouseDown (const juce::MouseEvent&) override
@@ -415,7 +447,10 @@ MixerView::~MixerView()
 
 void MixerView::paint (juce::Graphics& g)
 {
-    g.fillAll (Theme::background);
+    // console desk
+    g.setGradientFill (juce::ColourGradient (Theme::background.brighter (0.08f), 0, 0,
+                                             Theme::background.darker (0.15f), 0, (float) getHeight(), false));
+    g.fillAll();
 
     if (session.getEdit() == nullptr)
     {
