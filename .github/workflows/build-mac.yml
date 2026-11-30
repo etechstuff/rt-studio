@@ -1,0 +1,42 @@
+name: Build RT Studio (macOS)
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-14
+    timeout-minutes: 90
+
+    steps:
+      - name: Check out (with Tracktion Engine + JUCE)
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Ninja
+        run: brew install ninja
+
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+
+      - name: Build
+        run: cmake --build build --target RTStudio -j 4
+
+      - name: Sign (ad-hoc) and package
+        run: |
+          APP="build/RTStudio_artefacts/Release/RT Studio.app"
+          codesign --force --deep --sign - "$APP"
+          mkdir -p dist
+          cp -R "$APP" dist/
+          cp README.md dist/README.txt
+          hdiutil create -volname "RT Studio" -srcfolder dist -ov -format UDZO "RT-Studio-mac.dmg"
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: RT-Studio-mac
+          path: RT-Studio-mac.dmg
+          retention-days: 30
