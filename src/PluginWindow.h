@@ -218,7 +218,20 @@ public:
             return;
         }
 
-        while (task.runJob() == juce::ThreadPoolJob::jobNeedsRunningAgain)
-        {}
+        // No window: run the job on a worker thread but keep the message loop turning,
+        // since stretched/reversed audio is prepared in the background and reports back there.
+        std::atomic<bool> done { false };
+        std::thread worker ([&task, &done]
+        {
+            while (task.runJob() == juce::ThreadPoolJob::jobNeedsRunningAgain)
+            {}
+
+            done = true;
+        });
+
+        while (! done)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (5);
+
+        worker.join();
     }
 };

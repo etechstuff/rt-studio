@@ -37,7 +37,7 @@ public:
     juce::File getFileForNewAudioRecording (te::Track&, const juce::String& fileExtension) override;
     bool autoAddClipEdgeFades() override                    { return true; }
     bool areAudioClipsRemappedWhenTempoChanges() override   { return false; }
-    bool areAutoTempoClipsRemappedWhenTempoChanges() override { return false; }
+    bool areAutoTempoClipsRemappedWhenTempoChanges() override { return true; }   // tempo-locked parts follow the beats
 };
 
 //==============================================================================
@@ -147,6 +147,18 @@ public:
     te::MidiClip* createEmptyMidiClip (te::AudioTrack&, te::TimeRange);
     juce::Array<te::Clip*> getSelectedClips() const;
     te::AudioTrack* getSelectedTrack() const;
+
+    /** Lock to Tempo: stretches an audio part so its beats line up with the song.
+        Uses the file's own tempo tag if it has one, otherwise detects it.
+        Returns false if no sensible tempo could be found. */
+    bool lockToTempo (te::WaveAudioClip&, double knownSourceBpm = 0.0);
+    void unlockTempo (te::WaveAudioClip&);
+    static double getSourceBpm (te::WaveAudioClip&);
+    /** Corrects the part's original tempo (e.g. if detection picked half or double time). */
+    void setSourceBpm (te::WaveAudioClip&, double bpm);
+
+    bool isLockImportsToTempo() const;
+    void setLockImportsToTempo (bool);
 
     /** Renders the whole song (or the loop range) to a 24-bit WAV. */
     bool exportMix (const juce::File& dest, bool loopRangeOnly, juce::String& error);

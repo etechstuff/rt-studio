@@ -41,7 +41,8 @@ public:
     {
         if (auto wac = dynamic_cast<te::WaveAudioClip*> (clip.get()))
         {
-            te::AudioFile af (wac->getPlaybackFile());
+            // Always draw the original file; locked (stretched) parts are scaled to fit.
+            te::AudioFile af (wac->edit.engine, wac->getOriginalFile());
 
             if (af.isValid())
                 thumbnail = std::make_unique<te::SmartThumbnail> (wac->edit.engine, af, *this, &wac->edit);
@@ -73,7 +74,21 @@ public:
 
         g.setColour (juce::Colours::black.withAlpha (0.85f));
         g.setFont (Theme::font (Theme::fontSmall, true));
-        g.drawText (clip->getName(), header.reduced (5, 0).toNearestInt(), juce::Justification::centredLeft, true);
+        auto nameArea = header.reduced (5, 0);
+
+        if (auto wac = dynamic_cast<te::WaveAudioClip*> (clip.get()); wac != nullptr && wac->getAutoTempo() && header.getWidth() > 120)
+        {
+            auto tag = nameArea.removeFromRight (86.0f).reduced (0.0f, 2.0f);
+            g.setColour (juce::Colours::black.withAlpha (0.35f));
+            g.fillRoundedRectangle (tag, 3.0f);
+            g.setColour (Theme::accent.brighter (0.4f));
+            g.setFont (Theme::font (Theme::fontSmall - 3.0f, true));
+            g.drawText ("LOCK " + juce::String (Session::getSourceBpm (*wac), 1), tag.toNearestInt(), juce::Justification::centred);
+            g.setColour (juce::Colours::black.withAlpha (0.85f));
+            g.setFont (Theme::font (Theme::fontSmall, true));
+        }
+
+        g.drawText (clip->getName(), nameArea.toNearestInt(), juce::Justification::centredLeft, true);
 
         auto content = r.reduced (1.0f, 2.0f).toNearestInt();
 
@@ -239,9 +254,21 @@ private:
         }
 
         auto pos = clip->getPosition();
-        auto start = te::TimePosition() + pos.getOffset();
+        double ratio = 1.0;   // source seconds per song second
+
+        if (wac->getAutoTempo())
+        {
+            auto src = Session::getSourceBpm (*wac);
+            auto song = ctx.edit().tempoSequence.getBpmAt (pos.getStart());
+
+            if (src > 0.0)
+                ratio = song / src;
+        }
+
+        auto start = te::TimePosition::fromSeconds (pos.getOffset().inSeconds() * ratio);
         g.setColour (juce::Colours::white.withAlpha (0.78f));
-        thumbnail->drawChannels (g, area, { start, start + pos.getLength() }, juce::jmax (0.05f, wac->getGain()));
+        thumbnail->drawChannels (g, area, { start, start + te::TimeDuration::fromSeconds (pos.getLength().inSeconds() * ratio) },
+                                 juce::jmax (0.05f, wac->getGain()));
     }
 
     void drawNotes (juce::Graphics& g, te::MidiClip& mc, juce::Rectangle<int> area)
@@ -292,6 +319,29 @@ private:
         m.addItem ("Split at Playhead", [&s] { s.splitSelectedAtPlayhead(); });
         m.addItem ("Duplicate", [&s] { s.duplicateSelected(); });
 
+        if (auto wac = dynamic_cast<te::WaveAudioClip*> (clip.get()))
+        {
+            m.addSeparator();
+            te::WaveAudioClip::Ptr wp (wac);
+
+            if (wac->getAutoTempo())
+            {
+                m.addItem ("Unlock from Tempo", [&s, wp] { s.unlockTempo (*wp); });
+                m.addItem ("Original Tempo: " + juce::String (Session::getSourceBpm (*wac), 1) + " BPM...", [this, wp] { askSourceBpm (wp); });
+                m.addItem ("Original tempo is double (use half)", [&s, wp] { s.setSourceBpm (*wp, Session::getSourceBpm (*wp) / 2.0); });
+                m.addItem ("Original tempo is half (use double)", [&s, wp] { s.setSourceBpm (*wp, Session::getSourceBpm (*wp) * 2.0); });
+            }
+            else
+            {
+                m.addItem ("Lock to Song Tempo", [&s, wp]
+                {
+                    if (! s.lockToTempo (*wp) && s.onStatus)
+                        s.onStatus ("Couldn't hear a steady tempo. Use \"Lock at Tempo...\" to type it in.");
+                });
+                m.addItem ("Lock at Tempo...", [this, wp] { askSourceBpm (wp, true); });
+            }
+        }
+
         if (! isMidi)
         {
             m.addSeparator();
@@ -305,6 +355,26 @@ private:
         m.addSeparator();
         m.addItem ("Delete", [&s] { s.deleteSelected(); });
         m.showMenuAsync ({});
+    }
+
+    void askSourceBpm (te::WaveAudioClip::Ptr wac, bool lockAfter = false)
+    {
+        auto w = std::make_shared<juce::AlertWindow> ("Original Tempo", "What tempo was this audio played at (BPM)?", juce::MessageBoxIconType::NoIcon);
+        auto current = Session::getSourceBpm (*wac);
+        w->addTextEditor ("bpm", current > 0 ? juce::String (current, 2) : juce::String (ctx.session.getTempo(), 2));
+        w->addButton ("OK", 1, juce::KeyPress (juce::KeyPress::returnKey));
+        w->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+        auto& s = ctx.session;
+        w->enterModalState (true, juce::ModalCallbackFunction::create ([w, wac, lockAfter, &s] (int r)
+        {
+            auto bpm = w->getTextEditorContents ("bpm").getDoubleValue();
+
+            if (r != 1 || bpm < 20.0 || bpm > 400.0)
+                return;
+
+            if (lockAfter) s.lockToTempo (*wac, bpm);
+            else           s.setSourceBpm (*wac, bpm);
+        }));
     }
 
     void rename()

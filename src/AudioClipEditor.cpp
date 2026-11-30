@@ -3,7 +3,7 @@
 AudioClipEditor::AudioClipEditor (Session& s, te::WaveAudioClip::Ptr c)
     : session (s), clip (c)
 {
-    te::AudioFile af (clip->getPlaybackFile());
+    te::AudioFile af (s.engine, clip->getOriginalFile());
 
     if (af.isValid())
         thumbnail = std::make_unique<te::SmartThumbnail> (clip->edit.engine, af, *this, &clip->edit);
@@ -57,6 +57,50 @@ AudioClipEditor::AudioClipEditor (Session& s, te::WaveAudioClip::Ptr c)
     normalizeButton.onClick = [this] { normalize(); };
     addAndMakeVisible (normalizeButton);
 
+    lockButton.setTooltip ("Stretch this part so it follows the song's tempo");
+    lockButton.onClick = [this]
+    {
+        if (lockButton.getToggleState())
+        {
+            if (! session.lockToTempo (*clip) && session.onStatus)
+                session.onStatus ("Couldn't hear a steady tempo here. Type the original tempo in the BPM box.");
+        }
+        else
+        {
+            session.unlockTempo (*clip);
+        }
+
+        updateFromClip();
+    };
+    addAndMakeVisible (lockButton);
+
+    bpmLabel.setText ("Original BPM", juce::dontSendNotification);
+    bpmLabel.setFont (Theme::font (Theme::fontNormal));
+    bpmLabel.setJustificationType (juce::Justification::centredRight);
+    addAndMakeVisible (bpmLabel);
+
+    bpmValue.setFont (Theme::font (Theme::fontNormal, true));
+    bpmValue.setEditable (true, true, false);
+    bpmValue.setJustificationType (juce::Justification::centred);
+    bpmValue.setColour (juce::Label::backgroundColourId, Theme::lane);
+    bpmValue.setColour (juce::Label::outlineColourId, Theme::gridBar);
+    bpmValue.setTooltip ("The tempo this audio was played at. Click to type it (fixes half/double-time guesses).");
+    bpmValue.onTextChange = [this]
+    {
+        auto v = bpmValue.getText().getDoubleValue();
+
+        if (v >= 20.0 && v <= 400.0)
+        {
+            if (clip->getAutoTempo())
+                session.setSourceBpm (*clip, v);
+            else
+                session.lockToTempo (*clip, v);
+        }
+
+        updateFromClip();
+    };
+    addAndMakeVisible (bpmValue);
+
     resetButton.setTooltip ("Gain 0 dB, no fades, not reversed");
     resetButton.onClick = [this]
     {
@@ -81,6 +125,13 @@ void AudioClipEditor::updateFromClip()
     fadeInSlider.setValue (clip->getFadeIn().inSeconds() * 1000.0, juce::dontSendNotification);
     fadeOutSlider.setValue (clip->getFadeOut().inSeconds() * 1000.0, juce::dontSendNotification);
     reverseButton.setToggleState (clip->getIsReversed(), juce::dontSendNotification);
+    lockButton.setToggleState (clip->getAutoTempo(), juce::dontSendNotification);
+
+    if (! bpmValue.isBeingEdited())
+    {
+        auto bpm = Session::getSourceBpm (*clip);
+        bpmValue.setText (clip->getAutoTempo() && bpm > 0 ? juce::String (bpm, 2) : juce::String ("--"), juce::dontSendNotification);
+    }
 
     te::AudioFile af (session.engine, clip->getOriginalFile());
 
@@ -166,7 +217,8 @@ void AudioClipEditor::paint (juce::Graphics& g)
 
     auto pos = clip->getPosition();
     auto len = pos.getLength();
-    auto start = te::TimePosition() + pos.getOffset();
+    const double ratio = drawRatio();
+    auto start = te::TimePosition::fromSeconds (pos.getOffset().inSeconds() * ratio);
     auto waveArea = area.reduced (4, 10);
     auto col = clip->getTrack() != nullptr ? clip->getTrack()->getColour() : Theme::accent;
 
@@ -184,7 +236,8 @@ void AudioClipEditor::paint (juce::Graphics& g)
     }
 
     g.setColour (col.brighter (0.2f));
-    thumbnail->drawChannels (g, waveArea, { start, start + len }, juce::jmax (0.02f, clip->getGain()));
+    thumbnail->drawChannels (g, waveArea, { start, start + te::TimeDuration::fromSeconds (len.inSeconds() * ratio) },
+                             juce::jmax (0.02f, clip->getGain()));
 
     // fades
     auto fadeIn = clip->getFadeIn().inSeconds() / juce::jmax (0.001, len.inSeconds());
@@ -222,6 +275,16 @@ void AudioClipEditor::paint (juce::Graphics& g)
     }
 }
 
+double AudioClipEditor::drawRatio() const
+{
+    if (! clip->getAutoTempo())
+        return 1.0;
+
+    auto src = Session::getSourceBpm (*clip);
+    auto song = clip->edit.tempoSequence.getBpmAt (clip->getPosition().getStart());
+    return src > 0.0 ? song / src : 1.0;
+}
+
 void AudioClipEditor::resized()
 {
     auto r = getLocalBounds().removeFromTop (toolbarHeight).reduced (10, 8);
@@ -229,6 +292,11 @@ void AudioClipEditor::resized()
     auto row2 = r.reduced (0, 2);
 
     titleLabel.setBounds (row1.removeFromLeft (260));
+    row1.removeFromRight (84);   // room for the panel's Close button
+    bpmValue.setBounds (row1.removeFromRight (90).reduced (0, 2));
+    bpmLabel.setBounds (row1.removeFromRight (120));
+    row1.removeFromRight (6);
+    lockButton.setBounds (row1.removeFromRight (150));
     infoLabel.setBounds (row1);
 
     gainLabel.setBounds (row2.removeFromLeft (50));

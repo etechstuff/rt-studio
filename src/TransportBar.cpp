@@ -225,6 +225,11 @@ TransportBar::TransportBar (Session& s)
     mixerButton.setTooltip ("Mixer (F2)");
     editorButton.setTooltip ("Edit window for the selected part (F3)");
 
+    detachButton.setButtonText ("Detach");
+    detachButton.setTooltip ("Pull the transport out into its own window you can move anywhere. Click again (or close it) to put it back.");
+    detachButton.onClick = [this] { if (onDetachToggled) onDetachToggled(); };
+    addAndMakeVisible (detachButton);
+
     arrangeButton.onClick = [this] { if (onViewChosen) onViewChosen (0); };
     mixerButton.onClick   = [this] { if (onViewChosen) onViewChosen (1); };
     editorButton.onClick  = [this] { if (onViewChosen) onViewChosen (2); };
@@ -238,6 +243,16 @@ TransportBar::TransportBar (Session& s)
 TransportBar::~TransportBar()
 {
     session.removeChangeListener (this);
+}
+
+void TransportBar::setDetached (bool d)
+{
+    detached = d;
+    detachButton.setButtonText (d ? "Dock" : "Detach");
+    masterMeter.setVisible (! d);
+    cpuLabel.setVisible (! d);
+    resized();
+    repaint();
 }
 
 void TransportBar::setCurrentView (int v)
@@ -268,8 +283,18 @@ void TransportBar::resized()
     const int btn = juce::jmin (h, 48);
 
     auto row = r;
-    songLabel.setBounds (row.removeFromLeft (170));
-    row.removeFromLeft (6);
+    detachButton.setBounds (row.removeFromRight (74).withSizeKeepingCentre (70, 34));
+    row.removeFromRight (8);
+
+    // The song name is also in the window title, so it only shows when there's room.
+    const bool showSong = ! detached && getWidth() >= 1560;
+    songLabel.setVisible (showSong);
+
+    if (showSong)
+    {
+        songLabel.setBounds (row.removeFromLeft (150));
+        row.removeFromLeft (6);
+    }
 
     for (auto b : { (juce::Component*) &toStartButton, (juce::Component*) &stopButton, (juce::Component*) &playButton,
                     (juce::Component*) &recordButton })
@@ -288,7 +313,7 @@ void TransportBar::resized()
     overdubButton.setBounds (stack.reduced (0, 2));
     row.removeFromLeft (14);
 
-    auto counter = row.removeFromLeft (240);
+    auto counter = row.removeFromLeft (220);
     counterLabel.setBounds (counter.removeFromTop (h * 62 / 100));
     timeLabel.setBounds (counter);
     row.removeFromLeft (14);
@@ -298,10 +323,11 @@ void TransportBar::resized()
     timeSigBox.setBounds (row.removeFromLeft (78).withSizeKeepingCentre (78, 34));
     row.removeFromLeft (14);
 
-    auto right = row.removeFromRight (310);
-    auto views = right.removeFromRight (300).withSizeKeepingCentre (300, 36);
-    arrangeButton.setBounds (views.removeFromLeft (100).reduced (2, 0));
-    mixerButton.setBounds (views.removeFromLeft (100).reduced (2, 0));
+    const int viewW = detached ? 216 : 258;
+    auto right = row.removeFromRight (viewW + 10);
+    auto views = right.removeFromRight (viewW).withSizeKeepingCentre (viewW, 36);
+    arrangeButton.setBounds (views.removeFromLeft (viewW / 3).reduced (2, 0));
+    mixerButton.setBounds (views.removeFromLeft (viewW / 3).reduced (2, 0));
     editorButton.setBounds (views.reduced (2, 0));
 
     auto meterArea = row.reduced (0, 4);

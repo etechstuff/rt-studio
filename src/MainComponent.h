@@ -64,6 +64,8 @@ public:
     void exportDialog();
     void startupOpenLastSong();
     void setTextScale (float);
+    void setTransportDetached (bool);
+    bool isTransportDetached() const    { return transportWindow != nullptr; }
 
     /** Asks about unsaved changes, then calls back with true if it's OK to quit. */
     void checkBeforeClosing (std::function<void (bool)>);
@@ -81,6 +83,8 @@ private:
     std::unique_ptr<juce::StretchableLayoutResizerBar> resizer;
     juce::Label statusLabel;
     std::unique_ptr<juce::MenuBarComponent> menuBar;
+    std::unique_ptr<juce::DocumentWindow> transportWindow;
+    std::unique_ptr<class StartupPluginScanner> pluginScanner;
     juce::TooltipWindow tooltips { this, 600 };
 
     int currentView = 0;
@@ -94,6 +98,7 @@ private:
     juce::StringArray getRecent();
     void openSong (const juce::File&);
     void layoutMain();
+    int getTransportHeight() const      { return transportWindow != nullptr ? 0 : 78; }
     void stopKeyboardStealing (juce::Component&);
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
     void timerCallback() override;

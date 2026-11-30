@@ -2,6 +2,7 @@
 #include "PianoRoll.h"
 #include "AudioClipEditor.h"
 #include "MidiTools.h"
+#include "PluginScanner.h"
 
 //==============================================================================
 EditorPanel::EditorPanel (Session& s) : session (s)
@@ -84,6 +85,32 @@ void EditorPanel::timerCallback()
 }
 
 //==============================================================================
+/** The transport in its own movable window. Keys typed while it's in front still work. */
+class TransportWindow : public juce::DocumentWindow
+{
+public:
+    TransportWindow (MainComponent& m, juce::Component& content)
+        : DocumentWindow ("RT Studio Transport", Theme::panel, DocumentWindow::closeButton), main (m)
+    {
+        setUsingNativeTitleBar (true);
+        setContentNonOwned (&content, false);
+        setResizable (true, false);
+        setResizeLimits (1262, 78, 2400, 78);
+        setAlwaysOnTop (true);
+    }
+
+    void closeButtonPressed() override
+    {
+        juce::MessageManager::callAsync ([&m = main] { m.setTransportDetached (false); });
+    }
+
+    bool keyPressed (const juce::KeyPress& k) override   { return main.keyPressed (k); }
+
+private:
+    MainComponent& main;
+};
+
+//==============================================================================
 MainComponent::MainComponent (te::Engine& e)
     : engine (e), session (e), transport (session), arrange (session), mixer (session), editorPanel (session)
 {
@@ -91,6 +118,8 @@ MainComponent::MainComponent (te::Engine& e)
 
     session.onStatus = [this] (const juce::String& s) { showStatus (s); };
     session.addChangeListener (this);
+
+    transport.onDetachToggled = [this] { setTransportDetached (! isTransportDetached()); };
 
     transport.onViewChosen = [this] (int v)
     {
@@ -127,6 +156,15 @@ MainComponent::MainComponent (te::Engine& e)
 
 MainComponent::~MainComponent()
 {
+    pluginScanner = nullptr;
+
+    if (transportWindow != nullptr)
+    {
+        props().setValue ("rtTransportBounds", transportWindow->getWindowStateAsString());
+        transportWindow->clearContentComponent();
+        transportWindow = nullptr;
+    }
+
    #if JUCE_MAC
     juce::MenuBarModel::setMacMainMenu (nullptr);
    #endif
@@ -154,7 +192,9 @@ void MainComponent::resized()
     if (menuBar != nullptr)
         menuBar->setBounds (r.removeFromTop (26));
 
-    transport.setBounds (r.removeFromTop (78));
+    if (transportWindow == nullptr)
+        transport.setBounds (r.removeFromTop (78));
+
     statusLabel.setBounds (r.removeFromBottom (26).reduced (10, 0));
     layoutMain();
 }
@@ -166,7 +206,7 @@ void MainComponent::layoutMain()
     if (menuBar != nullptr)
         r.removeFromTop (26);
 
-    r.removeFromTop (78);
+    r.removeFromTop (getTransportHeight());
     r.removeFromBottom (26);
 
     juce::Component* main = currentView == 0 ? (juce::Component*) &arrange : (juce::Component*) &mixer;
@@ -217,6 +257,50 @@ void MainComponent::openEditorFor (te::Clip* c)
 
     if (! editorVisible)
         toggleEditor();
+}
+
+void MainComponent::setTransportDetached (bool detach)
+{
+    if (detach == isTransportDetached())
+        return;
+
+    if (detach)
+    {
+        removeChildComponent (&transport);
+        transport.setDetached (true);
+        transport.setSize (transport.getCompactWidth(), 78);
+
+        transportWindow = std::make_unique<TransportWindow> (*this, transport);
+        transportWindow->setContentComponentSize (transport.getCompactWidth(), 78);
+        auto saved = props().getValue ("rtTransportBounds");
+
+        if (saved.isEmpty() || ! transportWindow->restoreWindowStateFromString (saved))
+        {
+            auto topLeft = getScreenPosition() + juce::Point<int> (60, getHeight() - 200);
+            transportWindow->setTopLeftPosition (topLeft);
+        }
+
+        // Never narrower than the controls need.
+        if (auto c = transportWindow->getContentComponent(); c != nullptr && c->getWidth() < transport.getCompactWidth())
+            transportWindow->setContentComponentSize (transport.getCompactWidth(), 78);
+
+        transportWindow->setVisible (true);
+        transportWindow->toFront (false);
+    }
+    else
+    {
+        props().setValue ("rtTransportBounds", transportWindow->getWindowStateAsString());
+        transportWindow->clearContentComponent();
+        transportWindow = nullptr;
+
+        transport.setDetached (false);
+        addAndMakeVisible (transport);
+    }
+
+    props().setValue ("rtTransportDetached", detach);
+    resized();
+    menuItemsChanged();
+    grabKeyboardFocus();
 }
 
 void MainComponent::showStatus (const juce::String& s)
@@ -466,6 +550,8 @@ juce::PopupMenu MainComponent::getMenuForIndex (int index, const juce::String&)
         addMenuItem (m, "Tracks (Arrange)", [this] { setView (0); }, true, currentView == 0, "F1");
         addMenuItem (m, "Mixer", [this] { setView (1); }, true, currentView == 1, "F2");
         addMenuItem (m, "Edit Window", [this] { toggleEditor(); }, true, editorVisible, "F3");
+        addMenuItem (m, isTransportDetached() ? "Dock Transport" : "Detach Transport (move it anywhere)",
+                     [this] { setTransportDetached (! isTransportDetached()); });
         m.addSeparator();
         addMenuItem (m, "Zoom In", [this] { arrange.zoom (1.4); }, true, false, cmd + "=");
         addMenuItem (m, "Zoom Out", [this] { arrange.zoom (1.0 / 1.4); }, true, false, cmd + "-");
@@ -498,6 +584,8 @@ juce::PopupMenu MainComponent::getMenuForIndex (int index, const juce::String&)
         addMenuItem (ci, "2 Bars", [this] { session.setCountInBars (2); }, has, bars == 2);
         m.addSubMenu ("Count-in", ci, has);
 
+        addMenuItem (m, "Lock Imported Audio to Tempo", [this] { session.setLockImportsToTempo (! session.isLockImportsToTempo()); },
+                     true, session.isLockImportsToTempo());
         addMenuItem (m, "Overdub (record on top)", [this] { session.setOverdub (! session.isOverdub()); }, has, session.isOverdub(), "O");
         addMenuItem (m, "Click", [this] { session.setClickOn (! session.isClickOn()); }, has, session.isClickOn(), "C");
 
@@ -535,13 +623,13 @@ void MainComponent::showPluginManager()
 
     auto& pm = engine.getPluginManager();
     auto v = new juce::PluginListComponent (pm.pluginFormatManager, pm.knownPluginList,
-                                            engine.getTemporaryFileManager().getTempFile ("PluginScanDeadMansPedal"),
+                                            StartupPluginScanner::getDeadMansPedalFile(),
                                             &props(), true);
     v->setSize (900, 640);
     o.content.setOwned (v);
     o.launchAsync();
 
-    showStatus ("Click \"Options\" then \"Scan for new or updated plug-ins\" to find your AU and VST3 plug-ins.");
+    showStatus ("Your plug-ins are remembered. Use \"Options\" here only if you want to rescan everything.");
 }
 
 void MainComponent::showAudioSettings()
@@ -767,8 +855,16 @@ void MainComponent::startupOpenLastSong()
 
     arrange.zoomToFit();
 
-    if (engine.getPluginManager().knownPluginList.getNumTypes() == 0)
-        showStatus ("Tip: Options > Plug-in Manager scans for your plug-ins (including the R. Troutman Collection).");
+    if (props().getBoolValue ("rtTransportDetached", false))
+        setTransportDetached (true);
+
+    // Plug-ins are remembered between launches; only new or changed ones get scanned.
+    pluginScanner = std::make_unique<StartupPluginScanner> (engine, [this] (const juce::String& s) { showStatus (s); });
+    juce::Timer::callAfterDelay (1500, [sp = juce::Component::SafePointer<MainComponent> (this)]
+    {
+        if (sp != nullptr && sp->pluginScanner != nullptr && ! juce::JUCEApplication::getCommandLineParameters().contains ("--screenshot"))
+            sp->pluginScanner->start();
+    });
 
     grabKeyboardFocus();
 }

@@ -5,6 +5,7 @@
 
 #include "MainComponent.h"
 #include "MidiTools.h"
+#include "PluginScanner.h"
 #include <iostream>
 
 namespace SelfTestHelpers
@@ -33,6 +34,42 @@ namespace SelfTestHelpers
 
                 for (int ch = 0; ch < numChannels; ++ch)
                     buf.setSample (ch, i, v * (ch == 0 ? 1.0f : 0.8f));
+            }
+
+            writer->writeFromAudioSampleBuffer (buf, 0, n);
+        }
+
+        return f;
+    }
+
+    /** A drum-ish loop with a hit on every beat at the given tempo (for tempo detection). */
+    inline juce::File writeBeatWav (const juce::File& f, double bpm, int beats)
+    {
+        f.deleteFile();
+        const double sr = 44100.0;
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::OutputStream> os (f.createOutputStream().release());
+
+        if (auto writer = std::unique_ptr<juce::AudioFormatWriter> (wav.createWriterFor (os.get(), sr, 2, 24, {}, 0)))
+        {
+            os.release();
+            const int n = (int) (sr * beats * 60.0 / bpm);
+            juce::AudioBuffer<float> buf (2, n);
+            juce::Random r (1);
+
+            for (int i = 0; i < n; ++i)
+            {
+                const double t = i / sr;
+                const double beatLen = 60.0 / bpm;
+                const double inBeat = std::fmod (t, beatLen);
+                const int beatNum = (int) (t / beatLen);
+                const double kick = (beatNum % 2 == 0) ? std::exp (-inBeat * 30.0) * std::sin (juce::MathConstants<double>::twoPi * (50.0 + 80.0 * std::exp (-inBeat * 40.0)) * inBeat) : 0.0;
+                const double snare = (beatNum % 2 == 1) ? std::exp (-inBeat * 25.0) * (r.nextFloat() * 2.0 - 1.0) * 0.7 : 0.0;
+                const double inEighth = std::fmod (t, beatLen / 2.0);
+                const double hat = std::exp (-inEighth * 90.0) * (r.nextFloat() * 2.0 - 1.0) * 0.25;
+                const float v = (float) (0.8 * kick + snare + hat);
+                buf.setSample (0, i, v);
+                buf.setSample (1, i, v);
             }
 
             writer->writeFromAudioSampleBuffer (buf, 0, n);
@@ -216,6 +253,66 @@ inline bool runSelfTest (te::Engine& engine, juce::File dir)
     check (tracks[0]->getClips().size() == 1, "audio part placed");
     check (s.getSongFolder().getChildFile ("Audio").getChildFile ("test tone.wav").existsAsFile(), "imported file copied into the song's Audio folder");
 
+    // Lock to Tempo: a 120 BPM beat dropped into a 96 BPM song
+    {
+        auto beat = writeBeatWav (dir.getChildFile ("beat 120.wav"), 120.0, 16);
+        auto beatTrack = s.addTrack (TrackKind::stereoAudio, "Beat");
+        edit->getTransport().setPosition (0s);
+        s.setLockImportsToTempo (true);
+        check (s.importAudioFile (beat, beatTrack), "import a 120 BPM beat");
+
+        if (auto wc = dynamic_cast<te::WaveAudioClip*> (beatTrack->getClips().getFirst()))
+        {
+            const double src = Session::getSourceBpm (*wc);
+            const bool tempoOk = std::abs (src - 120.0) < 1.0 || std::abs (src - 60.0) < 0.5 || std::abs (src - 240.0) < 2.0;
+            check (wc->getAutoTempo() && tempoOk, "imported beat locked to tempo (detected " + juce::String (src, 2) + " BPM)");
+
+            s.setSourceBpm (*wc, 120.0);
+            auto lenBeats = ts.toBeats (wc->getPosition().getEnd()).inBeats() - ts.toBeats (wc->getPosition().getStart()).inBeats();
+            check (std::abs (lenBeats - 16.0) < 0.01, "locked part is 16 beats long at the song tempo (" + juce::String (lenBeats, 2) + ")");
+            check (std::abs (wc->getPosition().getLength().inSeconds() - 10.0) < 0.01, "16 beats at 96 BPM = 10 seconds");
+
+            s.setTempo (120.0);
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (200);
+            {
+                // Song tempo changes keep it on the beat: the part follows the beats.
+                auto lb = ts.toBeats (wc->getPosition().getEnd()).inBeats() - ts.toBeats (wc->getPosition().getStart()).inBeats();
+                check (std::abs (lb - 16.0) < 0.05, "still 16 beats after changing the song tempo (" + juce::String (lb, 2) + ")");
+            }
+            s.setTempo (96.0);
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (200);
+
+            s.unlockTempo (*wc);
+            check (! wc->getAutoTempo() && std::abs (wc->getPosition().getLength().inSeconds() - 8.0) < 0.01, "unlock puts it back to its own length");
+
+            check (s.lockToTempo (*wc, 120.0) && wc->getAutoTempo(), "lock at a typed-in tempo");
+        }
+
+        s.deleteTrack (*beatTrack);
+    }
+
+    // Plug-in list: scanned once, then only new ones
+    {
+        StartupPluginScanner first (engine, [] (const juce::String&) {});
+        first.start();
+        for (int i = 0; i < 3000 && first.isRunning(); ++i)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+        check (! first.isRunning(), "plug-in check finishes");
+
+        const int count = engine.getPluginManager().knownPluginList.getNumTypes();
+        StartupPluginScanner second (engine, [] (const juce::String&) {});
+        auto t0 = juce::Time::getMillisecondCounterHiRes();
+        second.start();
+        for (int i = 0; i < 3000 && second.isRunning(); ++i)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+        check (! second.isRunning() && engine.getPluginManager().knownPluginList.getNumTypes() == count,
+               "second launch rescans nothing (" + juce::String (count) + " plug-ins known, check took "
+                 + juce::String ((juce::Time::getMillisecondCounterHiRes() - t0) / 1000.0, 2) + " s)");
+        check (engine.getPropertyStorage().getXmlProperty (te::SettingID::knownPluginList) != nullptr
+                || engine.getPropertyStorage().getXmlProperty (te::SettingID::knownPluginList64) != nullptr,
+               "plug-in list is saved to settings");
+    }
+
     // Plug-in inserts
     auto eq = s.createBuiltIn (te::EqualiserPlugin::xmlTypeName);
     s.insertPlugin (*tracks[0], eq, 0);
@@ -380,6 +477,28 @@ inline void takeScreenshots (MainComponent& main, const juce::File& outBase)
     main.toggleEditor();
     main.setView (1);
     shoot (outBase.getSiblingFile (outBase.getFileNameWithoutExtension() + "_mixer.png"));
+
+    // Detached transport: main window without it, plus the floating bar itself
+    main.setTransportDetached (true);
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (600);
+    main.setView (0);
+    shoot (outBase.getSiblingFile (outBase.getFileNameWithoutExtension() + "_detached_main.png"));
+
+    for (int i = 0; i < juce::TopLevelWindow::getNumTopLevelWindows(); ++i)
+        if (auto w = juce::TopLevelWindow::getTopLevelWindow (i); w != nullptr && w->getName() == "RT Studio Transport")
+            if (auto dw = dynamic_cast<juce::DocumentWindow*> (w))
+                if (auto c = dw->getContentComponent())
+                {
+                    auto img = c->createComponentSnapshot (c->getLocalBounds(), true, 1.0f);
+                    auto f = outBase.getSiblingFile (outBase.getFileNameWithoutExtension() + "_transport_window.png");
+                    f.deleteFile();
+                    juce::FileOutputStream os (f);
+                    juce::PNGImageFormat().writeImageToStream (img, os);
+                }
+
+    main.setTransportDetached (false);
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+    std::cout << "detach/dock: transport back in main window = " << (main.isTransportDetached() ? "no" : "yes") << std::endl;
 
     // Stress: structural changes while every view is alive.
     auto pump = [] { juce::MessageManager::getInstance()->runDispatchLoopUntil (400); };

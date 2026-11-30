@@ -50,7 +50,13 @@ public:
     void resized() override;
 
     std::function<void (int)> onViewChosen;   // 0 arrange, 1 mixer, 2 editor
+    std::function<void()> onDetachToggled;
     void setCurrentView (int);
+
+    /** Floating: a compact layout for its own window. */
+    void setDetached (bool);
+    bool isDetached() const                   { return detached; }
+    int getCompactWidth() const               { return 1262; }
 
 private:
     Session& session;
@@ -68,6 +74,8 @@ private:
     juce::Label counterLabel, timeLabel, cpuLabel, songLabel;
     LevelMeter masterMeter;
     juce::TextButton arrangeButton { "Arrange" }, mixerButton { "Mixer" }, editorButton { "Editor" };
+    juce::TextButton detachButton;
+    bool detached = false;
 
     void timerCallback() override;
     void changeListenerCallback (juce::ChangeBroadcaster*) override;

@@ -22,10 +22,12 @@ private:
 
     juce::Label titleLabel, gainLabel, fadeInLabel, fadeOutLabel, infoLabel;
     juce::Slider gainSlider, fadeInSlider, fadeOutSlider;
-    juce::ToggleButton reverseButton { "Reverse" };
+    juce::ToggleButton reverseButton { "Reverse" }, lockButton { "Lock to Tempo" };
+    juce::Label bpmLabel, bpmValue;
     juce::TextButton normalizeButton { "Normalize" }, resetButton { "Reset" };
 
     static constexpr int toolbarHeight = 96;
+    double drawRatio() const;
 
     void updateFromClip();
     void normalize();

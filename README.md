@@ -37,9 +37,26 @@ Mixer (F2)
   - Six insert slots per track (AU and VST3 plug-ins; the R. Troutman Collection is listed
     first), pan, fader with dB scale, meter with peak hold and clip light, master strip.
 
+Lock to Tempo
+  - Audio dropped or imported into a song is listened to for its tempo and stretched to fit
+    the song (Options > Lock Imported Audio to Tempo; on by default). Audio played at the
+    song's tempo, including half- or double-time guesses, is left unstretched.
+  - Locked parts show a LOCK tag and stay on the beat if you change the song tempo.
+  - Right-click a part: Lock to Song Tempo, Lock at Tempo..., Unlock, or fix the original
+    tempo (half / double). The audio edit window has the same controls.
+
+Transport
+  - Click "Detach" on the transport (or View > Detach Transport) to pull it out into its own
+    window you can put anywhere. Click "Dock" or close it to put it back. It remembers.
+
+Plug-ins
+  - Scanned once, then remembered. Each time the app starts it quietly checks for plug-ins
+    that are new or updated and scans only those. A plug-in that crashes during a scan is
+    skipped next time instead of crashing again.
+
 Other
   - Export Mix (Cmd+E): 24-bit WAV of the song, or of the loop range if loop is on.
-  - Options > Plug-in Manager: scan once to find your plug-ins.
+  - Options > Plug-in Manager: see your plug-ins or force a full rescan.
   - View > Text Size: Normal, Large, Extra Large.
 
 KEYS

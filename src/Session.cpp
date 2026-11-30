@@ -1052,7 +1052,26 @@ bool Session::importAudioFile (const juce::File& file, te::AudioTrack* target)
 
     auto clip = target->insertWaveClip (file.getFileNameWithoutExtension(), local,
                                         { { start, te::TimeDuration::fromSeconds (af.getLength()) }, {} }, false);
-    return clip != nullptr;
+
+    if (clip == nullptr)
+        return false;
+
+    if (isLockImportsToTempo())
+    {
+        if (lockToTempo (*clip))
+        {
+            auto src = getSourceBpm (*clip);
+            status (file.getFileName() + ": locked to tempo (" + juce::String (src, 1) + " BPM"
+                      + (std::abs (src - getTempo()) > 0.05 ? " stretched to " + juce::String (getTempo(), 1) + ")" : ")")
+                      + ". Right-click the part to unlock or fix the tempo.");
+        }
+        else
+        {
+            status (file.getFileName() + ": couldn't hear a steady tempo, so it's left as recorded.");
+        }
+    }
+
+    return true;
 }
 
 bool Session::importMidiFile (const juce::File& file, te::AudioTrack* target)
@@ -1116,6 +1135,102 @@ te::MidiClip* Session::createEmptyMidiClip (te::AudioTrack& track, te::TimeRange
 
     auto mc = track.insertMIDIClip (track.getName() + " " + juce::String (count), range, nullptr);
     return mc.get();
+}
+
+//==============================================================================
+double Session::getSourceBpm (te::WaveAudioClip& clip)
+{
+    te::AudioFile af (clip.edit.engine, clip.getOriginalFile());
+    return af.isValid() ? clip.getLoopInfo().getBpm (af.getInfo()) : 0.0;
+}
+
+static void fitLockedClipLength (te::WaveAudioClip& clip, double sourceBpm)
+{
+    te::AudioFile af (clip.edit.engine, clip.getOriginalFile());
+
+    if (! af.isValid() || sourceBpm <= 0.0)
+        return;
+
+    auto& ts = clip.edit.tempoSequence;
+    const double srcSecs = juce::jmax (0.01, af.getInfo().getLengthInSeconds());
+    const double beats = srcSecs * sourceBpm / 60.0;
+    auto start = clip.getPosition().getStart();
+    auto end = ts.toTime (ts.toBeats (start) + te::BeatDuration::fromBeats (beats));
+    clip.setLength (end - start, true);
+}
+
+bool Session::lockToTempo (te::WaveAudioClip& clip, double knownBpm)
+{
+    te::AudioFile af (engine, clip.getOriginalFile());
+
+    if (! af.isValid())
+        return false;
+
+    auto info = af.getInfo();
+    double bpm = knownBpm > 0.0 ? knownBpm : getSourceBpm (clip);
+
+    if (bpm < 40.0 || bpm > 250.0)
+    {
+        // No tempo tag in the file, so listen for it.
+        if (! clip.performTempoDetect())
+            return false;
+
+        bpm = getSourceBpm (clip);
+
+        if (bpm < 40.0 || bpm > 250.0)
+            return false;
+
+        // Detection is close but not exact: snap to the song tempo or a whole number when it's very near.
+        // Half- and double-time guesses of the song tempo also count as "the song tempo",
+        // so audio played to this song never gets stretched by 2x by mistake.
+        const double songBpm = getTempo();
+
+        if (std::abs (bpm - songBpm) < 1.0 || std::abs (bpm * 2.0 - songBpm) < 1.0 || std::abs (bpm / 2.0 - songBpm) < 1.0)
+            bpm = songBpm;
+        else if (std::abs (bpm - std::round (bpm)) < 0.35)
+            bpm = std::round (bpm);
+    }
+
+    edit->getUndoManager().beginNewTransaction ("Lock to Tempo");
+    clip.getLoopInfo().setBpm (bpm, info);
+    clip.setTimeStretchMode (te::TimeStretcher::soundtouchBetter);
+    clip.setAutoTempo (true);
+    fitLockedClipLength (clip, bpm);
+    return true;
+}
+
+void Session::unlockTempo (te::WaveAudioClip& clip)
+{
+    te::AudioFile af (engine, clip.getOriginalFile());
+    edit->getUndoManager().beginNewTransaction ("Unlock Tempo");
+    clip.setAutoTempo (false);
+
+    if (af.isValid())
+        clip.setLength (te::TimeDuration::fromSeconds (juce::jmax (0.01, af.getInfo().getLengthInSeconds() - clip.getPosition().getOffset().inSeconds())), true);
+}
+
+void Session::setSourceBpm (te::WaveAudioClip& clip, double bpm)
+{
+    te::AudioFile af (engine, clip.getOriginalFile());
+
+    if (! af.isValid() || bpm < 20.0 || bpm > 400.0)
+        return;
+
+    edit->getUndoManager().beginNewTransaction ("Set Original Tempo");
+    clip.getLoopInfo().setBpm (bpm, af.getInfo());
+
+    if (clip.getAutoTempo())
+        fitLockedClipLength (clip, bpm);
+}
+
+bool Session::isLockImportsToTempo() const
+{
+    return engine.getPropertyStorage().getPropertiesFile().getBoolValue ("rtLockImports", true);
+}
+
+void Session::setLockImportsToTempo (bool b)
+{
+    engine.getPropertyStorage().getPropertiesFile().setValue ("rtLockImports", b);
 }
 
 //==============================================================================
