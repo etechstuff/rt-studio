@@ -25,6 +25,28 @@ jobs:
       - name: Build
         run: cmake --build build --target RTStudio -j 4
 
+      - name: Launch test (self-test, then full app start-up)
+        continue-on-error: true
+        run: |
+          APP="build/RTStudio_artefacts/Release/RT Studio.app/Contents/MacOS/RT Studio"
+          echo "=== self-test ==="
+          lldb --batch -o "process launch -- --selftest /tmp/rt-selftest" -k "thread backtrace all" -k "quit 1" -- "$APP" 2>&1 | tail -150
+          echo "=== app start-up + screenshots ==="
+          mkdir -p shots
+          lldb --batch -o "process launch -- --screenshot $PWD/shots/rt.png" -k "thread backtrace all" -k "quit 1" -- "$APP" 2>&1 | tail -150
+          ls -la shots || true
+          echo "=== crash reports ==="
+          ls -t ~/Library/Logs/DiagnosticReports/ 2>/dev/null | head
+          for f in $(ls -t ~/Library/Logs/DiagnosticReports/*RT* 2>/dev/null | head -2); do head -120 "$f"; done
+
+      - name: Upload test screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: RT-Studio-test-shots
+          path: shots
+          retention-days: 7
+
       - name: Sign (ad-hoc) and package
         run: |
           APP="build/RTStudio_artefacts/Release/RT Studio.app"
