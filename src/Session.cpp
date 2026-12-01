@@ -200,8 +200,23 @@ void Session::prepareEdit()
             break;
         }
 
+    // Overlapping audio regions crossfade (DP-style), now and for every region added later.
+    for (auto t : te::getAudioTracks (*edit))
+        for (auto c : t->getClips())
+            if (auto ac = dynamic_cast<te::AudioClipBase*> (c))
+                if (! ac->getAutoCrossfade())
+                    ac->state.setProperty (te::IDs::autoCrossfade, true, nullptr);
+
+    edit->state.addListener (this);
+
     reapplyDevices();
     edit->restartPlayback();
+}
+
+void Session::valueTreeChildAdded (juce::ValueTree&, juce::ValueTree& child)
+{
+    if (child.hasType (te::IDs::AUDIOCLIP) && ! child.hasProperty (te::IDs::autoCrossfade))
+        child.setProperty (te::IDs::autoCrossfade, true, nullptr);
 }
 
 void Session::reapplyDevices()
@@ -318,6 +333,7 @@ void Session::closeSong()
     auto& transport = edit->getTransport();
     transport.removeChangeListener (this);
     transport.stop (false, true);
+    edit->state.removeListener (this);
 
     listeners.call ([] (Listener& l) { l.songAboutToClose(); });
     selection.deselectAll();
@@ -1619,6 +1635,207 @@ void Session::setLockImportsToTempo (bool b)
 }
 
 //==============================================================================
+//==============================================================================
+bool Session::crossfadeRegions (te::WaveAudioClip& a, te::WaveAudioClip& b, te::TimeDuration length, juce::String& error)
+{
+    if (a.getTrack() != b.getTrack())
+    {
+        error = "Crossfades are between regions on the same track.";
+        return false;
+    }
+
+    auto* left = &a;
+    auto* right = &b;
+
+    if (right->getPosition().getStart() < left->getPosition().getStart())
+        std::swap (left, right);
+
+    auto lp = left->getPosition(), rp = right->getPosition();
+    const auto gap = rp.getStart() - lp.getEnd();   // < 0 means they already overlap
+
+    if (gap > te::TimeDuration::fromSeconds (0.5))
+    {
+        error = "Those regions don't meet. Move them together first (or let one overlap the other).";
+        return false;
+    }
+
+    left->setAutoCrossfade (true);
+    right->setAutoCrossfade (true);
+
+    if (gap < 0s)
+        return true;   // already overlapping: the overlap is the crossfade
+
+    // They butt up (or nearly): stretch each into the other by half the length, as far as
+    // the audio on either side of the edit allows.
+    const auto meet = lp.getEnd() + gap * 0.5;
+    const auto half = length * 0.5;
+    const auto leftRoom = (lp.getStart() - lp.getOffset() + left->getMaximumLength()) - meet;   // audio after the left region's end
+    const auto rightRoom = rp.getOffset() - (rp.getStart() - meet);                              // audio before the right region's start
+    const auto extendLeft = juce::jlimit (te::TimeDuration(), half, leftRoom);
+    const auto extendRight = juce::jlimit (te::TimeDuration(), half, rightRoom);
+
+    if (extendLeft + extendRight < te::TimeDuration::fromSeconds (0.002))
+    {
+        error = "There's no extra audio on either side of that edit to crossfade with.";
+        return false;
+    }
+
+    left->setLength ((meet + extendLeft) - lp.getStart(), true);
+    const auto newStart = meet - extendRight;
+    right->setPosition (te::ClipPosition { te::TimeRange (newStart, rp.getEnd()), rp.getOffset() - (rp.getStart() - newStart) });
+    left->updateAutoCrossfadesAsync (true);
+    return true;
+}
+
+int Session::crossfadeSelected (te::TimeDuration length)
+{
+    if (edit == nullptr)
+        return 0;
+
+    edit->getUndoManager().beginNewTransaction ("Crossfade");
+    int done = 0;
+
+    for (auto t : getTracks())
+    {
+        juce::Array<te::WaveAudioClip*> regions;
+
+        for (auto c : getSelectedClips())
+            if (c->getTrack() == t)
+                if (auto wc = dynamic_cast<te::WaveAudioClip*> (c))
+                    regions.add (wc);
+
+        // One region selected: crossfade it with whichever neighbour touches it.
+        if (regions.size() == 1)
+            for (auto c : t->getClips())
+                if (auto wc = dynamic_cast<te::WaveAudioClip*> (c); wc != nullptr && wc != regions[0])
+                {
+                    auto gapAfter = wc->getPosition().getStart() - regions[0]->getPosition().getEnd();
+                    auto gapBefore = regions[0]->getPosition().getStart() - wc->getPosition().getEnd();
+
+                    if (std::abs (gapAfter.inSeconds()) < 0.5 || std::abs (gapBefore.inSeconds()) < 0.5)
+                        regions.add (wc);
+                }
+
+        std::sort (regions.begin(), regions.end(), [] (auto x, auto y) { return x->getPosition().getStart() < y->getPosition().getStart(); });
+        juce::String err;
+
+        for (int i = 0; i + 1 < regions.size(); ++i)
+            if (crossfadeRegions (*regions[i], *regions[i + 1], length, err))
+                ++done;
+    }
+
+    if (onStatus)
+        onStatus (done > 0 ? "Crossfaded " + juce::String (done) + (done == 1 ? " edit" : " edits")
+                           : "Select regions that meet (or one region next to another) to crossfade them");
+    return done;
+}
+
+te::WaveAudioClip* Session::joinRegions (juce::Array<te::WaveAudioClip*> regions, juce::String& error)
+{
+    if (edit == nullptr || regions.size() < 2)
+    {
+        error = "Select two or more regions on one track to join them.";
+        return nullptr;
+    }
+
+    auto track = dynamic_cast<te::AudioTrack*> (regions[0]->getTrack());
+
+    for (auto r : regions)
+        if (r->getTrack() != track)
+            track = nullptr;
+
+    if (track == nullptr)
+    {
+        error = "Join works on regions on the same track.";
+        return nullptr;
+    }
+
+    std::sort (regions.begin(), regions.end(), [] (auto x, auto y) { return x->getPosition().getStart() < y->getPosition().getStart(); });
+    auto range = regions[0]->getEditTimeRange();
+
+    for (auto r : regions)
+        range = range.getUnionWith (r->getEditTimeRange());
+
+    auto audioDir = songFile.getParentDirectory().getChildFile ("Audio");
+    audioDir.createDirectory();
+    auto base = juce::File::createLegalFileName (track->getName()).replaceCharacter (' ', '_');
+    juce::File dest;
+
+    for (int n = 1; dest == juce::File() || dest.exists(); ++n)
+        dest = audioDir.getChildFile (base + "_Join" + juce::String (n) + ".wav");
+
+    edit->getTransport().stop (false, false);
+
+    // Render just these regions, straight off the track (no plug-ins, no fader, not via a bus).
+    const auto savedOutput = getOutputChoice (*track);
+    const bool wasMuted = track->isMuted (false);
+    const bool stereo = getKind (*track) != TrackKind::monoAudio;
+
+    if (savedOutput != "main") track->getOutput().setOutputToDefaultDevice (false);
+    if (wasMuted)              track->setMute (false);
+
+    te::Renderer::Parameters p (*edit);
+    p.tracksToDo = te::toBitSet (juce::Array<te::Track*> { track });
+    p.allowedClips.addArray (regions);
+    p.destFile = dest;
+    p.audioFormat = engine.getAudioFileFormatManager().getWavFormat();
+    p.bitDepth = 24;
+    p.sampleRateForAudio = engine.getDeviceManager().getSampleRate() > 0 ? engine.getDeviceManager().getSampleRate() : 48000.0;
+    p.time = range;
+    p.usePlugins = false;
+    p.useMasterPlugins = false;
+    p.canRenderInMono = ! stereo;
+    p.mustRenderInMono = ! stereo;
+    p.checkNodesForAudio = false;
+
+    auto result = te::Renderer::renderToFile ("Join", p);
+
+    if (wasMuted)              track->setMute (true);
+    if (savedOutput != "main") setOutputChoice (*track, savedOutput);
+
+    if (! result.existsAsFile())
+    {
+        error = "The join didn't complete.";
+        return nullptr;
+    }
+
+    edit->getUndoManager().beginNewTransaction ("Join");
+    auto name = regions[0]->getName();
+    selection.deselectAll();
+
+    for (auto r : regions)
+        r->removeFromParent();
+
+    auto joined = track->insertWaveClip (name, result, te::ClipPosition { range, te::TimeDuration() }, false);
+
+    if (joined == nullptr)
+    {
+        error = "Couldn't place the joined region.";
+        return nullptr;
+    }
+
+    joined->setFadeIn (0s);
+    joined->setFadeOut (0s);
+    joined->setAutoCrossfade (true);
+    selection.selectOnly (joined.get());
+
+    if (onStatus)
+        onStatus ("Joined " + juce::String (regions.size()) + " regions into " + result.getFileName());
+
+    return joined.get();
+}
+
+te::WaveAudioClip* Session::joinSelected (juce::String& error)
+{
+    juce::Array<te::WaveAudioClip*> regions;
+
+    for (auto c : getSelectedClips())
+        if (auto wc = dynamic_cast<te::WaveAudioClip*> (c))
+            regions.add (wc);
+
+    return joinRegions (regions, error);
+}
+
 bool Session::exportMix (const juce::File& dest, bool loopRangeOnly, juce::String& error)
 {
     if (edit == nullptr)

@@ -337,6 +337,13 @@ private:
         {
             m.addSeparator();
             te::WaveAudioClip::Ptr wp (wac);
+            m.addItem ("Crossfade with Neighbour (20 ms)", [&s] { s.crossfadeSelected (te::TimeDuration::fromSeconds (0.02)); });
+            m.addItem ("Join Selected Regions", s.getSelectedClips().size() > 1, false, [&s]
+            {
+                juce::String err;
+                if (s.joinSelected (err) == nullptr && s.onStatus) s.onStatus (err);
+            });
+            m.addSeparator();
 
             if (wac->getAutoTempo())
             {

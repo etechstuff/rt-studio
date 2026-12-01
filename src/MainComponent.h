@@ -65,6 +65,7 @@ public:
     void checkBeforeClosing (std::function<void (bool)>);
 
     void showStatus (const juce::String&);
+    void joinSelected();
 
 private:
     te::Engine& engine;

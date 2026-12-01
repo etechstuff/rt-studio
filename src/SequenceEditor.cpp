@@ -1202,7 +1202,20 @@ public:
             return;
         }
 
-        session.selection.selectOnly (hit.clip);
+        if (e.mods.isShiftDown())
+        {
+            // Shift-click: add/remove regions (for Join or Crossfade), no dragging.
+            if (session.selection.isSelected (hit.clip)) session.selection.deselect (hit.clip);
+            else                                         session.selection.addToSelection (hit.clip);
+
+            if (onSelectionChanged) onSelectionChanged();
+            repaint();
+            return;
+        }
+
+        if (! session.selection.isSelected (hit.clip))
+            session.selection.selectOnly (hit.clip);
+
         dragPart = hit.part;
         dragClip = hit.clip;
         startRange = hit.clip->getEditTimeRange();
@@ -1462,7 +1475,7 @@ public:
         auto setup = [this] (juce::Slider& sl, juce::Label& l, const juce::String& name, double lo, double hi, double step, const juce::String& suffix)
         {
             sl.setSliderStyle (juce::Slider::LinearHorizontal);
-            sl.setTextBoxStyle (juce::Slider::TextBoxRight, false, 66, 22);
+            sl.setTextBoxStyle (juce::Slider::TextBoxRight, false, 60, 22);
             sl.setRange (lo, hi, step);
             sl.setTextValueSuffix (suffix);
             sl.onDragStart = [this] { session.getEdit()->getUndoManager().beginNewTransaction ("Region"); };
@@ -1501,6 +1514,34 @@ public:
                 else                       session.unlockTempo (*c);
             }
         };
+        xfadeLength.addItem ("Crossfade 10 ms", 10);
+        xfadeLength.addItem ("Crossfade 20 ms", 20);
+        xfadeLength.addItem ("Crossfade 50 ms", 50);
+        xfadeLength.addItem ("Crossfade 100 ms", 100);
+        xfadeLength.addItem ("Crossfade 250 ms", 250);
+        xfadeLength.setSelectedId (20, juce::dontSendNotification);
+        xfadeLength.setTooltip ("Length used by the Crossfade button");
+        crossfade.setTooltip ("Blend the selected region into the one it touches (or Shift-click several). "
+                              "Regions that overlap always crossfade.");
+        crossfade.onClick = [this]
+        {
+            session.crossfadeSelected (te::TimeDuration::fromSeconds (xfadeLength.getSelectedId() / 1000.0));
+            body.repaint();
+        };
+        join.setTooltip ("Join: Shift-click two or more regions, then Join makes them one region (a new file in the song's Audio folder)");
+        join.onClick = [this]
+        {
+            juce::String err;
+
+            if (session.joinSelected (err) == nullptr && session.onStatus)
+                session.onStatus (err);
+
+            body.repaint();
+        };
+        addAndMakeVisible (xfadeLength);
+        addAndMakeVisible (crossfade);
+        addAndMakeVisible (join);
+
         normalize.setTooltip ("Gain so the loudest peak in the region reaches -0.3 dB");
         normalize.onClick = [this] { if (auto c = body.getSelectedRegion()) normalizeRegion (*c); };
 
@@ -1509,7 +1550,7 @@ public:
 
         hint.setFont (Theme::font (Theme::fontSmall));
         hint.setColour (juce::Label::textColourId, Theme::textDim);
-        hint.setText ("Click a region to edit it", juce::dontSendNotification);
+        hint.setText ("Click a region to edit it. Shift-click to pick several.", juce::dontSendNotification);
         addAndMakeVisible (hint);
 
         startTimerHz (8);
@@ -1531,16 +1572,22 @@ public:
         scissorsTool.setBounds (r.removeFromLeft (90));
         r.removeFromLeft (16);
 
-        gainLabel.setBounds (r.removeFromLeft (40));
-        gain.setBounds (r.removeFromLeft (180));
-        fadeInLabel.setBounds (r.removeFromLeft (60));
-        fadeIn.setBounds (r.removeFromLeft (170));
-        fadeOutLabel.setBounds (r.removeFromLeft (68));
-        fadeOut.setBounds (r.removeFromLeft (170));
+        gainLabel.setBounds (r.removeFromLeft (38));
+        gain.setBounds (r.removeFromLeft (130));
+        fadeInLabel.setBounds (r.removeFromLeft (56));
+        fadeIn.setBounds (r.removeFromLeft (120));
+        fadeOutLabel.setBounds (r.removeFromLeft (64));
+        fadeOut.setBounds (r.removeFromLeft (120));
         r.removeFromLeft (8);
-        reverse.setBounds (r.removeFromLeft (86));
-        lock.setBounds (r.removeFromLeft (130));
-        normalize.setBounds (r.removeFromLeft (96));
+        reverse.setBounds (r.removeFromLeft (82));
+        lock.setBounds (r.removeFromLeft (124));
+        normalize.setBounds (r.removeFromLeft (92));
+        r.removeFromLeft (10);
+        xfadeLength.setBounds (r.removeFromLeft (142));
+        r.removeFromLeft (4);
+        crossfade.setBounds (r.removeFromLeft (88));
+        r.removeFromLeft (4);
+        join.setBounds (r.removeFromLeft (56));
         r.removeFromLeft (8);
         hint.setBounds (r);
     }
@@ -1548,7 +1595,9 @@ public:
 private:
     Session& session;
     AudioTrackBody& body;
-    juce::TextButton selectTool { "Select" }, scissorsTool { "Scissors" }, normalize { "Normalize" };
+    juce::TextButton selectTool { "Select" }, scissorsTool { "Scissors" }, normalize { "Normalize" },
+                     crossfade { "Crossfade" }, join { "Join" };
+    juce::ComboBox xfadeLength;
     juce::Slider gain, fadeIn, fadeOut;
     juce::Label gainLabel, fadeInLabel, fadeOutLabel, hint;
     juce::ToggleButton reverse { "Reverse" }, lock { "Lock to Tempo" };

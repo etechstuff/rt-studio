@@ -498,6 +498,85 @@ inline bool runSelfTest (te::Engine& engine, juce::File dir)
         s.setLockImportsToTempo (true);
     }
 
+    // Audio editing: split, crossfade, join (on a track that outputs to a bus)
+    {
+        const bool lockWas = s.isLockImportsToTempo();
+        s.setLockImportsToTempo (false);
+        auto t = s.addTrack (TrackKind::monoAudio, "Edit Test");
+        s.setOutputChoice (*t, Session::busChoiceID (4));
+        s.importAudioFile (writeTestWav (dir.getChildFile ("edit tone.wav"), 1, 4.0, 150.0), t);
+        auto clips = t->getClips();
+        auto c = clips.isEmpty() ? nullptr : dynamic_cast<te::WaveAudioClip*> (clips[0]);
+        check (c != nullptr && c->getAutoCrossfade(), "new audio regions crossfade when they overlap");
+
+        if (c != nullptr)
+        {
+            const auto start = c->getPosition().getStart();
+            const auto end = c->getPosition().getEnd();
+            edit->getUndoManager().beginNewTransaction ("Split");
+            t->splitClip (*c, start + 2s);
+            auto sorted = [&t]
+            {
+                juce::Array<te::WaveAudioClip*> r;
+                for (auto cl : t->getClips()) if (auto w = dynamic_cast<te::WaveAudioClip*> (cl)) r.add (w);
+                std::sort (r.begin(), r.end(), [] (auto x, auto y) { return x->getPosition().getStart() < y->getPosition().getStart(); });
+                return r;
+            };
+            auto parts = sorted();
+            check (parts.size() == 2, "scissors: region split in two");
+
+            if (parts.size() == 2)
+            {
+                s.selection.selectOnly (parts[0]);
+                const int n = s.crossfadeSelected (te::TimeDuration::fromSeconds (0.05));
+                const auto overlap = parts[0]->getPosition().getEnd() - parts[1]->getPosition().getStart();
+                check (n == 1 && std::abs (overlap.inSeconds() - 0.05) < 0.002,
+                       "crossfade: the two regions now overlap by 50 ms (" + juce::String (overlap.inSeconds() * 1000.0, 1) + " ms)");
+                check (std::abs (parts[0]->getFadeOut().inSeconds() - 0.05) < 0.002 && std::abs (parts[1]->getFadeIn().inSeconds() - 0.05) < 0.002,
+                       "crossfade: fade out and fade in match the overlap");
+                check (std::abs (parts[1]->getPosition().getEnd().inSeconds() - end.inSeconds()) < 1e-6,
+                       "crossfade: the region's other end didn't move");
+
+                s.selection.selectOnly (parts[0]);
+                s.selection.addToSelection (parts[1]);
+                juce::String err;
+                auto joined = s.joinSelected (err);
+                check (joined != nullptr && t->getClips().size() == 1, "join: two regions become one " + err);
+
+                if (joined != nullptr)
+                {
+                    auto f = joined->getOriginalFile();
+                    check (f.existsAsFile() && f.getParentDirectory() == s.getSongFolder().getChildFile ("Audio"),
+                           "join: new file in the song's Audio folder (" + f.getFileName() + ")");
+                    check (std::abs ((joined->getPosition().getLength() - (end - start)).inSeconds()) < 0.001, "join: same length as before");
+
+                    juce::AudioFormatManager fm;
+                    fm.registerBasicFormats();
+
+                    if (auto r = std::unique_ptr<juce::AudioFormatReader> (fm.createReaderFor (f)))
+                    {
+                        juce::Range<float> lv[1];
+                        r->readMaxLevels (0, r->lengthInSamples, lv, 1);
+                        const float pk = juce::jmax (std::abs (lv[0].getStart()), std::abs (lv[0].getEnd()));
+                        check (r->numChannels == 1 && pk > 0.3f && pk < 0.7f,
+                               "join: the joined file has the audio, mono, unprocessed (peak " + juce::String (pk, 2) + ")");
+                    }
+                    else
+                    {
+                        check (false, "join: joined file readable");
+                    }
+                }
+
+                check (s.getOutputChoice (*t) == Session::busChoiceID (4), "join: track still goes to its bus afterwards");
+                edit->getUndoManager().undo();
+                check (t->getClips().size() == 2, "join: undo gives back the two regions");
+            }
+        }
+
+        s.deleteTrack (*t);
+        s.setLockImportsToTempo (lockWas);
+    }
+
     // Track editor (DP-style): whole track, every part, tempo lane on top
     {
         SequenceEditor ed (s);

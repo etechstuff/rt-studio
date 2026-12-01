@@ -276,6 +276,14 @@ void MainComponent::setTransportDetached (bool detach)
     grabKeyboardFocus();
 }
 
+void MainComponent::joinSelected()
+{
+    juce::String err;
+
+    if (session.joinSelected (err) == nullptr)
+        showStatus (err);
+}
+
 void MainComponent::showStatus (const juce::String& s)
 {
     statusLabel.setText (s, juce::dontSendNotification);
@@ -381,6 +389,8 @@ bool MainComponent::keyPressed (const juce::KeyPress& k)
     if (cmd && (code == 'o' || code == 'O'))              { openSongDialog(); return true; }
     if (cmd && (code == 'd' || code == 'D'))              { session.duplicateSelected(); return true; }
     if (cmd && (code == 't' || code == 'T'))              { session.splitSelectedAtPlayhead(); return true; }
+    if (cmd && (code == 'f' || code == 'F'))              { session.crossfadeSelected (te::TimeDuration::fromSeconds (0.02)); return true; }
+    if (cmd && (code == 'j' || code == 'J'))              { joinSelected(); return true; }
     if (cmd && (code == 'e' || code == 'E'))              { exportDialog(); return true; }
     if (cmd && (code == '=' || code == '+'))              { arrange.zoom (1.4); return true; }
     if (cmd && code == '-')                               { arrange.zoom (1.0 / 1.4); return true; }
@@ -457,6 +467,9 @@ juce::PopupMenu MainComponent::getMenuForIndex (int index, const juce::String&)
         addMenuItem (m, "Delete", [this] { session.deleteSelected(); }, has, false, "Delete");
         addMenuItem (m, "Split at Playhead", [this] { session.splitSelectedAtPlayhead(); }, has, false, cmd + "T");
         addMenuItem (m, "Duplicate", [this] { session.duplicateSelected(); }, has, false, cmd + "D");
+        m.addSeparator();
+        addMenuItem (m, "Crossfade (20 ms)", [this] { session.crossfadeSelected (te::TimeDuration::fromSeconds (0.02)); }, has, false, cmd + "F");
+        addMenuItem (m, "Join Selected Regions", [this] { joinSelected(); }, has, false, cmd + "J");
     }
     else if (index == 2)
     {

@@ -47,7 +47,8 @@ public:
 /** Owns the current song (a Tracktion Edit) and everything that changes it. */
 class Session : public juce::ChangeBroadcaster,
                 private juce::ChangeListener,
-                private juce::Timer
+                private juce::Timer,
+                private juce::ValueTree::Listener
 {
 public:
     explicit Session (te::Engine&);
@@ -184,6 +185,17 @@ public:
     bool isLockImportsToTempo() const;
     void setLockImportsToTempo (bool);
 
+    /** Crossfade: where two regions on a track meet (or overlap), makes them overlap by
+        'length' and fades one into the other. Overlapping regions always crossfade. */
+    bool crossfadeRegions (te::WaveAudioClip& left, te::WaveAudioClip& right, te::TimeDuration length, juce::String& error);
+    /** Crossfades every pair of neighbouring regions among the selection. */
+    int crossfadeSelected (te::TimeDuration length);
+
+    /** Join: renders the given regions of one track (with their gain, fades and crossfades,
+        no plug-ins) to a new file in the song's Audio folder and puts one region in their place. */
+    te::WaveAudioClip* joinRegions (juce::Array<te::WaveAudioClip*>, juce::String& error);
+    te::WaveAudioClip* joinSelected (juce::String& error);
+
     /** Renders the whole song (or the loop range) to a 24-bit WAV. */
     bool exportMix (const juce::File& dest, bool loopRangeOnly, juce::String& error);
 
@@ -193,6 +205,7 @@ public:
     std::function<void (const juce::String&)> onStatus;
 
 private:
+    void valueTreeChildAdded (juce::ValueTree&, juce::ValueTree&) override;
     juce::ListenerList<Listener> listeners;
     std::unique_ptr<te::Edit> edit;
     juce::File songFile;

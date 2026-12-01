@@ -41,9 +41,16 @@ Edit window (F3, or double-click a part) - edits the whole track, like DP's Sequ
     Swing, Humanize, Legato, Transpose and Velocity +/- work on the selected notes, or on the
     whole track when nothing is selected - one Undo puts it all back. Live Quantize quantizes
     as it plays without changing the notes.
-  - Audio tracks: every region on the track. Drag to move, drag the ends to trim, drag the
-    small squares to fade in/out, Scissors (or Cmd-click) to split on the grid. Gain, Fade In,
-    Fade Out, Reverse, Lock to Tempo and Normalize for the selected region.
+  - Audio tracks: every region on the track. Drag to move, drag either end in to trim it or
+    back out to bring audio back, drag the small squares to fade in/out, Scissors (or
+    Cmd-click) to split on the grid. Gain, Fade In, Fade Out, Reverse, Lock to Tempo and
+    Normalize for the selected region. Shift-click to pick several regions.
+  - Crossfade (Cmd+F): blends a region into the one it touches. Regions that overlap always
+    crossfade across the overlap. Pick the length next to the button (10-250 ms).
+  - Join (Cmd+J): Shift-click two or more regions on a track and Join makes them one region,
+    written as a new file in the song's Audio folder (gain, fades and crossfades included,
+    plug-ins not). Undo brings the pieces back.
+  - Both are also on the Edit menu and the right-click menu in the Tracks window.
 
 Mixer (F2)
   - Four insert slots per track (AU and VST3 plug-ins; the R. Troutman Collection is listed
