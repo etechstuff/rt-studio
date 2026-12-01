@@ -1,101 +1,73 @@
 #include "MainComponent.h"
-#include "PianoRoll.h"
-#include "AudioClipEditor.h"
+#include "SequenceEditor.h"
 #include "MidiTools.h"
 #include "PluginScanner.h"
 
 //==============================================================================
-EditorPanel::EditorPanel (Session& s) : session (s)
+EditorPanel::EditorPanel (Session& s)
 {
-    closeButton.setTooltip ("Close the edit window (F3)");
-    closeButton.onClick = [this] { if (onClose) onClose(); };
-    addAndMakeVisible (closeButton);
-    session.addListener (this);
-    startTimerHz (4);
+    editor = std::make_unique<SequenceEditor> (s);
+    editor->onClose = [this] { if (onClose) onClose(); };
+    addAndMakeVisible (*editor);
 }
 
-EditorPanel::~EditorPanel()
-{
-    session.removeListener (this);
-    editor = nullptr;
-}
+EditorPanel::~EditorPanel() = default;
 
 void EditorPanel::showClip (te::Clip* c)
 {
-    if (c == clip.get() && editor != nullptr)
-        return;
-
-    editor = nullptr;
-    clip = c;
-
-    if (auto mc = dynamic_cast<te::MidiClip*> (c))
-        editor = std::make_unique<PianoRollEditor> (session, mc);
-    else if (auto wc = dynamic_cast<te::WaveAudioClip*> (c))
-        editor = std::make_unique<AudioClipEditor> (session, wc);
-
-    if (editor != nullptr)
-    {
-        addAndMakeVisible (*editor);
-        closeButton.toFront (false);
-
-        if (auto pr = dynamic_cast<PianoRollEditor*> (editor.get()))
-            juce::MessageManager::callAsync ([sp = juce::Component::SafePointer<PianoRollEditor> (pr)]
-            {
-                if (sp != nullptr && sp->isShowing())
-                    sp->grabKeyboardFocus();
-            });
-    }
-
-    resized();
-    repaint();
+    if (c != nullptr)
+        editor->showTrack (dynamic_cast<te::AudioTrack*> (c->getTrack()), c);
 }
 
-void EditorPanel::paint (juce::Graphics& g)
-{
-    g.fillAll (Theme::background);
-
-    if (editor == nullptr)
-    {
-        g.setColour (Theme::textDim);
-        g.setFont (Theme::font (Theme::fontLarge));
-        g.drawFittedText ("Double-click a part to edit it here.\n"
-                          "MIDI parts open in the piano roll; audio parts open in the waveform editor.\n"
-                          "On an instrument track, double-click an empty spot to make a new MIDI part.",
-                          getLocalBounds().reduced (30), juce::Justification::centred, 4);
-    }
-}
-
-void EditorPanel::resized()
-{
-    if (editor != nullptr)
-        editor->setBounds (getLocalBounds());
-
-    closeButton.setBounds (getWidth() - 78, 6, 70, 30);
-}
-
-void EditorPanel::timerCallback()
-{
-    // Close if the part has been deleted (or the song closed).
-    if (clip != nullptr && (session.getEdit() == nullptr || ! clip->state.getParent().isValid()))
-    {
-        editor = nullptr;
-        clip = nullptr;
-        repaint();
-    }
-}
+void EditorPanel::showTrack (te::AudioTrack* t)    { editor->showTrack (t); }
+bool EditorPanel::hasTrack() const                  { return editor->getTrack() != nullptr; }
+void EditorPanel::resized()                         { editor->setBounds (getLocalBounds()); }
 
 //==============================================================================
 /** The transport in its own movable window. Keys typed while it's in front still work. */
+/** Holds the floating transport and scales it to the window: make the window taller and every
+    control grows with it; make it wider and the bar gets more room. */
+class ScalingTransportHolder : public juce::Component
+{
+public:
+    explicit ScalingTransportHolder (TransportBar& t) : transport (t)   { addAndMakeVisible (transport); }
+
+    ~ScalingTransportHolder() override
+    {
+        transport.setTransform ({});
+        removeChildComponent (&transport);
+    }
+
+    void paint (juce::Graphics& g) override   { g.fillAll (Theme::panel); }
+
+    void resized() override
+    {
+        const float natW = (float) transport.getCompactWidth(), natH = 78.0f;
+        const float scale = juce::jmax (0.4f, juce::jmin ((float) getHeight() / natH, (float) getWidth() / natW));
+        const int w = juce::roundToInt ((float) getWidth() / scale);
+        const int yOff = juce::roundToInt (((float) getHeight() - natH * scale) * 0.5f);
+        transport.setTransform ({});
+        transport.setBounds (0, 0, w, (int) natH);
+        transport.setTransform (juce::AffineTransform::scale (scale).translated (0.0f, (float) yOff));
+    }
+
+    float getScale() const   { return transport.getTransform().getScaleFactor(); }
+
+private:
+    TransportBar& transport;
+};
+
 class TransportWindow : public juce::DocumentWindow
 {
 public:
-    TransportWindow (MainComponent& m, juce::Component& content)
+    TransportWindow (MainComponent& m, TransportBar& t)
         : DocumentWindow ("RT Studio Transport", Theme::panel, DocumentWindow::closeButton), main (m)
     {
         setUsingNativeTitleBar (true);
-        setContentNonOwned (&content, false);
+        setContentOwned (new ScalingTransportHolder (t), false);
         setResizable (true, false);
-        setResizeLimits (1262, 78, 2400, 78);
+        // Drag any edge or corner: taller = bigger controls, wider = more room.
+        setResizeLimits (juce::roundToInt (t.getCompactWidth() * 0.55), 44, 5000, 260);
         setAlwaysOnTop (true);
     }
 
@@ -161,7 +133,7 @@ MainComponent::~MainComponent()
     if (transportWindow != nullptr)
     {
         props().setValue ("rtTransportBounds", transportWindow->getWindowStateAsString());
-        transportWindow->clearContentComponent();
+        transportWindow->clearContentComponent();   // the holder gives the transport back, unscaled
         transportWindow = nullptr;
     }
 
@@ -170,7 +142,6 @@ MainComponent::~MainComponent()
    #endif
 
     session.removeChangeListener (this);
-    editorPanel.showClip (nullptr);
 }
 
 juce::PropertiesFile& MainComponent::props()
@@ -241,9 +212,15 @@ void MainComponent::toggleEditor()
         layout.setItemLayout (1, 8, 8, 8);
         layout.setItemLayout (2, 200, -1.0, -0.48);
 
-        if (editorPanel.getClip() == nullptr)
+        if (! editorPanel.hasTrack())
+        {
             if (auto c = session.getSelectedClips().getFirst())
                 editorPanel.showClip (c);
+            else if (auto t = session.getSelectedTrack())
+                editorPanel.showTrack (t);
+            else if (auto first = session.getTracks().getFirst())
+                editorPanel.showTrack (first);
+        }
     }
 
     editorPanel.setVisible (editorVisible);
@@ -280,17 +257,13 @@ void MainComponent::setTransportDetached (bool detach)
             transportWindow->setTopLeftPosition (topLeft);
         }
 
-        // Never narrower than the controls need.
-        if (auto c = transportWindow->getContentComponent(); c != nullptr && c->getWidth() < transport.getCompactWidth())
-            transportWindow->setContentComponentSize (transport.getCompactWidth(), 78);
-
         transportWindow->setVisible (true);
         transportWindow->toFront (false);
     }
     else
     {
         props().setValue ("rtTransportBounds", transportWindow->getWindowStateAsString());
-        transportWindow->clearContentComponent();
+        transportWindow->clearContentComponent();   // the holder gives the transport back, unscaled
         transportWindow = nullptr;
 
         transport.setDetached (false);
@@ -336,8 +309,7 @@ void MainComponent::changeListenerCallback (juce::ChangeBroadcaster*)
 {
     menuItemsChanged();
 
-    if (editorPanel.getClip() != nullptr && session.getEdit() == nullptr)
-        editorPanel.showClip (nullptr);
+
 }
 
 void MainComponent::timerCallback()
@@ -689,8 +661,6 @@ void MainComponent::openSong (const juce::File& f)
         if (! ok)
             return;
 
-        editorPanel.showClip (nullptr);
-
         if (session.openSong (f))
             addRecent (f);
 
@@ -717,8 +687,6 @@ void MainComponent::newSongDialog()
         {
             if (r != 1)
                 return;
-
-            editorPanel.showClip (nullptr);
 
             if (session.newSong (w->getTextEditorContents ("name")))
             {

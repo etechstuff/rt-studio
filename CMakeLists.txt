@@ -60,8 +60,7 @@ target_sources (RTStudio PRIVATE
     src/TransportBar.cpp
     src/ArrangeView.cpp
     src/MixerView.cpp
-    src/PianoRoll.cpp
-    src/AudioClipEditor.cpp
+    src/SequenceEditor.cpp
     src/MainComponent.cpp)
 
 target_include_directories (RTStudio PRIVATE src)

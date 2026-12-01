@@ -29,7 +29,8 @@ static void drawGrid (juce::Graphics& g, ArrangeContext& ctx, juce::Rectangle<in
             continue;
 
         const float x = (float) tl.beatToX (b) + (float) area.getX();
-        g.setColour (isBar ? Theme::gridBar.withAlpha (strong ? 1.0f : 0.7f) : Theme::gridBeat);
+        if (strong) g.setColour (isBar ? Theme::gridBar : Theme::gridBeat);              // ruler (console grey)
+        else        g.setColour (isBar ? juce::Colour (0xffb9b6ae) : juce::Colour (0xffe1dfd9)); // white Tracks window
         g.fillRect (x, (float) area.getY(), 1.0f, (float) area.getHeight());
     }
 }
@@ -38,6 +39,21 @@ static void drawGrid (juce::Graphics& g, ArrangeContext& ctx, juce::Rectangle<in
 class ClipView : public juce::Component
 {
 public:
+    /** Dark version of the track colour, for waveforms/notes on the light region body. */
+    juce::Colour inkColour() const
+    {
+        auto c = clip->getColour();
+        if (auto t = clip->getTrack()) c = t->getColour();
+        return c.darker (0.75f);
+    }
+
+    juce::Colour trackColour() const
+    {
+        auto c = clip->getColour();
+        if (auto t = clip->getTrack()) c = t->getColour();
+        return c;
+    }
+
     ClipView (ArrangeContext& c, te::Clip::Ptr cl) : ctx (c), clip (cl)
     {
         if (auto wac = dynamic_cast<te::WaveAudioClip*> (clip.get()))
@@ -56,13 +72,10 @@ public:
     {
         auto r = getLocalBounds().toFloat();
         const bool selected = ctx.session.selection.isSelected (clip.get());
-        auto base = clip->getColour();
-
-        if (auto t = clip->getTrack())
-            base = t->getColour();
+        auto base = trackColour();
 
         const bool muted = clip->isMuted();
-        auto body = base.withMultipliedSaturation (0.55f).withMultipliedBrightness (muted ? 0.35f : 0.55f);
+        auto body = muted ? juce::Colour (0xffd5d3ce) : base.interpolatedWith (juce::Colours::white, 0.62f);
 
         g.setColour (body);
         g.fillRoundedRectangle (r, 4.0f);
@@ -98,7 +111,7 @@ public:
         else if (thumbnail != nullptr)
             drawWave (g, content);
 
-        g.setColour (selected ? Theme::selection : juce::Colours::black.withAlpha (0.6f));
+        g.setColour (selected ? Theme::accent.darker (0.35f) : juce::Colours::black.withAlpha (0.45f));
         g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (selected ? 1.0f : 0.5f), 4.0f, selected ? 2.5f : 1.0f);
     }
 
@@ -267,7 +280,7 @@ private:
         }
 
         auto start = te::TimePosition::fromSeconds (pos.getOffset().inSeconds() * ratio);
-        g.setColour (juce::Colours::white.withAlpha (0.78f));
+        g.setColour (inkColour().withAlpha (clip->isMuted() ? 0.35f : 0.85f));
         thumbnail->drawChannels (g, area, { start, start + te::TimeDuration::fromSeconds (pos.getLength().inSeconds() * ratio) },
                                  juce::jmax (0.05f, wac->getGain()));
     }
@@ -302,7 +315,7 @@ private:
                 continue;
 
             const float y = (float) area.getBottom() - (float) (n->getNoteNumber() - lo + 1) * rowH;
-            g.setColour (juce::Colours::white.withAlpha (0.45f + 0.55f * (float) n->getVelocity() / 127.0f));
+            g.setColour (inkColour().withAlpha (0.45f + 0.55f * (float) n->getVelocity() / 127.0f));
             g.fillRect ((float) x1, y, (float) juce::jmax (2.0, x2 - x1), juce::jmax (1.5f, rowH - 0.5f));
         }
     }
@@ -414,10 +427,10 @@ public:
     void paint (juce::Graphics& g) override
     {
         const bool selected = ctx.session.selection.isSelected (track.get());
-        g.fillAll (selected ? Theme::laneAlt.brighter (0.06f) : Theme::lane);
+        g.fillAll (selected ? juce::Colour (0xffefeadd) : juce::Colour (0xfff8f7f3));
         drawGrid (g, ctx, getLocalBounds(), false);
 
-        g.setColour (juce::Colours::black.withAlpha (0.5f));
+        g.setColour (juce::Colour (0xffcfccc4));
         g.fillRect (0, getHeight() - 1, getWidth(), 1);
 
         // Live recording region
@@ -1037,7 +1050,7 @@ public:
             return;
 
         auto& t = ctx.edit().getTransport();
-        g.setColour (t.isRecording() ? Theme::record : Theme::playhead);
+        g.setColour (t.isRecording() ? Theme::record : juce::Colour (0xffd04a2a));   // DP-style red line, visible on white
         g.fillRect ((float) x - 0.5f, 0.0f, 2.0f, (float) getHeight());
 
         juce::Path tri;
@@ -1171,9 +1184,12 @@ void ArrangeView::paint (juce::Graphics& g)
     g.setFont (Theme::font (Theme::fontSmall));
     g.drawText ("Bars", corner.reduced (12, 0), juce::Justification::centredRight);
 
+    g.setColour (juce::Colour (0xfff1f0ec));
+    g.fillRect (getLanesArea());
+
     if (rows.isEmpty() && session.getEdit() != nullptr)
     {
-        g.setColour (Theme::textDim);
+        g.setColour (juce::Colour (0xff6b6a66));
         g.setFont (Theme::font (Theme::fontLarge));
         g.drawFittedText ("No tracks yet. Click \"+ Track\" to add one, or drag audio/MIDI files here.",
                           getLanesArea().reduced (20), juce::Justification::centred, 3);

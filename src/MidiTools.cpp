@@ -63,7 +63,7 @@ void quantise (te::MidiClip& clip, double grid, float strength, float swingPerce
         return;
 
     auto um = &clip.edit.getUndoManager();
-    um->beginNewTransaction ("Quantize");
+    if (! batching()) um->beginNewTransaction ("Quantize");
 
     const double contentStart = clip.getContentStartBeat().inBeats();
     strength = juce::jlimit (0.0f, 1.0f, strength);
@@ -93,7 +93,7 @@ void swing (te::MidiClip& clip, double grid, float swingPercent, const juce::Arr
         return;
 
     auto um = &clip.edit.getUndoManager();
-    um->beginNewTransaction ("Swing");
+    if (! batching()) um->beginNewTransaction ("Swing");
 
     const double contentStart = clip.getContentStartBeat().inBeats();
     const double s = juce::jlimit (50.0, 80.0, (double) swingPercent) / 100.0;
@@ -115,7 +115,7 @@ void swing (te::MidiClip& clip, double grid, float swingPercent, const juce::Arr
 void humanise (te::MidiClip& clip, double timingBeats, int velocityRange, const juce::Array<te::MidiNote*>& selected)
 {
     auto um = &clip.edit.getUndoManager();
-    um->beginNewTransaction ("Humanize");
+    if (! batching()) um->beginNewTransaction ("Humanize");
 
     juce::Random r;
 
@@ -136,7 +136,7 @@ void humanise (te::MidiClip& clip, double timingBeats, int velocityRange, const 
 void transpose (te::MidiClip& clip, int semitones, const juce::Array<te::MidiNote*>& selected)
 {
     auto um = &clip.edit.getUndoManager();
-    um->beginNewTransaction ("Transpose");
+    if (! batching()) um->beginNewTransaction ("Transpose");
 
     for (auto n : notesToUse (clip, selected))
         n->setNoteNumber (juce::jlimit (0, 127, n->getNoteNumber() + semitones), um);
@@ -145,7 +145,7 @@ void transpose (te::MidiClip& clip, int semitones, const juce::Array<te::MidiNot
 void changeVelocity (te::MidiClip& clip, float scalePercent, int offset, const juce::Array<te::MidiNote*>& selected)
 {
     auto um = &clip.edit.getUndoManager();
-    um->beginNewTransaction ("Velocity");
+    if (! batching()) um->beginNewTransaction ("Velocity");
 
     for (auto n : notesToUse (clip, selected))
     {
@@ -157,7 +157,7 @@ void changeVelocity (te::MidiClip& clip, float scalePercent, int offset, const j
 void setFixedVelocity (te::MidiClip& clip, int velocity, const juce::Array<te::MidiNote*>& selected)
 {
     auto um = &clip.edit.getUndoManager();
-    um->beginNewTransaction ("Set Velocity");
+    if (! batching()) um->beginNewTransaction ("Set Velocity");
 
     for (auto n : notesToUse (clip, selected))
         n->setVelocity (juce::jlimit (1, 127, velocity), um);
@@ -166,7 +166,7 @@ void setFixedVelocity (te::MidiClip& clip, int velocity, const juce::Array<te::M
 void legato (te::MidiClip& clip, const juce::Array<te::MidiNote*>& selected)
 {
     auto um = &clip.edit.getUndoManager();
-    um->beginNewTransaction ("Legato");
+    if (! batching()) um->beginNewTransaction ("Legato");
 
     auto notes = notesToUse (clip, selected);
     std::sort (notes.begin(), notes.end(), [] (auto a, auto b) { return a->getStartBeat() < b->getStartBeat(); });

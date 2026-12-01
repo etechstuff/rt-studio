@@ -6,30 +6,24 @@
 #include "MixerView.h"
 
 //==============================================================================
-/** The docked edit window: piano roll for MIDI parts, waveform editor for audio parts. */
-class EditorPanel : public juce::Component,
-                    private Session::Listener,
-                    private juce::Timer
+class SequenceEditor;
+
+/** The docked edit window (DP's Sequence Editor idea): the selected track with a tempo lane. */
+class EditorPanel : public juce::Component
 {
 public:
     explicit EditorPanel (Session&);
     ~EditorPanel() override;
 
     void showClip (te::Clip*);
-    te::Clip* getClip() const       { return clip.get(); }
-    void paint (juce::Graphics&) override;
+    void showTrack (te::AudioTrack*);
+    bool hasTrack() const;
     void resized() override;
 
     std::function<void()> onClose;
 
 private:
-    Session& session;
-    te::Clip::Ptr clip;
-    std::unique_ptr<juce::Component> editor;
-    juce::TextButton closeButton { "Close" };
-
-    void timerCallback() override;
-    void songAboutToClose() override        { showClip (nullptr); }
+    std::unique_ptr<SequenceEditor> editor;
 };
 
 //==============================================================================

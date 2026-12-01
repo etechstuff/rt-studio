@@ -4,6 +4,7 @@
 // Run:  RTStudio --selftest /tmp/rt-selftest     or     RTStudio --screenshot /tmp/shot
 
 #include "MainComponent.h"
+#include "SequenceEditor.h"
 #include "MidiTools.h"
 #include "PluginScanner.h"
 #include <iostream>
@@ -496,6 +497,51 @@ inline bool runSelfTest (te::Engine& engine, juce::File dir)
         s.setLockImportsToTempo (true);
     }
 
+    // Track editor (DP-style): whole track, every part, tempo lane on top
+    {
+        SequenceEditor ed (s);
+        ed.setSize (1400, 700);
+        auto midi = s.addTrack (TrackKind::midi);
+        auto& ts = edit->tempoSequence;
+        auto bar = [&ts] (int b) { return ts.toTime (te::tempo::BarsAndBeats { b, {} }); };
+        auto p1 = s.createEmptyMidiClip (*midi, { bar (0), bar (1) });
+        auto p2 = s.createEmptyMidiClip (*midi, { bar (2), bar (3) });
+        check (p1 != nullptr && p2 != nullptr, "editor: MIDI track with two parts");
+
+        if (p1 != nullptr && p2 != nullptr)
+        {
+            p1->getSequence().addNote (60, te::BeatPosition::fromBeats (0.13), te::BeatDuration::fromBeats (0.5), 100, 0, nullptr);
+            p2->getSequence().addNote (64, te::BeatPosition::fromBeats (1.11), te::BeatDuration::fromBeats (0.5), 100, 0, nullptr);
+
+            ed.showTrack (midi);
+            check (ed.getTrack() == midi && ed.getContentKind() == "piano roll", "editor: MIDI track opens as one piano roll");
+
+            ed.quantizeWholeTrack (0.25);
+            auto b1 = p1->getSequence().getNote (0)->getStartBeat().inBeats();
+            auto b2 = p2->getSequence().getNote (0)->getStartBeat().inBeats();
+            check (std::abs (b1 - 0.25) < 1e-6 && std::abs (b2 - 1.0) < 1e-6,
+                   "editor: quantize hits notes in every part (" + juce::String (b1, 3) + ", " + juce::String (b2, 3) + ")");
+
+            edit->getUndoManager().undo();
+            check (std::abs (p1->getSequence().getNote (0)->getStartBeat().inBeats() - 0.13) < 1e-6
+                    && std::abs (p2->getSequence().getNote (0)->getStartBeat().inBeats() - 1.11) < 1e-6,
+                   "editor: one undo puts both parts back");
+        }
+
+        auto audio = s.getTracks()[0];
+        s.selection.selectOnly (audio);
+        s.sendSynchronousChangeMessage();
+        check (ed.getTrack() == audio && ed.getContentKind() == "audio", "editor: follows the selected track (audio view)");
+
+        edit->getUndoManager().beginNewTransaction();
+        ts.insertTempo (te::BeatPosition::fromBeats (16.0), 110.0, 0.0f);
+        check (ts.getNumTempos() == 2 && std::abs (ts.getBpmAt (bar (5)) - 110.0) < 0.01, "editor: tempo change added mid-song");
+        ts.removeTempo (1, false);
+        check (ts.getNumTempos() == 1, "editor: tempo change removed");
+
+        s.deleteTrack (*midi);
+    }
+
     // Save, reopen and compare
     const int numNotes = seq.getNumNotes();
     keys->setName ("Funk Keys");
@@ -673,8 +719,20 @@ inline void takeScreenshots (MainComponent& main, const juce::File& outBase)
                     auto img = c->createComponentSnapshot (c->getLocalBounds(), true, 1.0f);
                     auto f = outBase.getSiblingFile (outBase.getFileNameWithoutExtension() + "_transport_window.png");
                     f.deleteFile();
-                    juce::FileOutputStream os (f);
-                    juce::PNGImageFormat().writeImageToStream (img, os);
+                    {
+                        juce::FileOutputStream os (f);
+                        juce::PNGImageFormat().writeImageToStream (img, os);
+                    }
+
+                    // Drag it bigger: the controls should scale up with the window.
+                    dw->setContentComponentSize (1500, 130);
+                    juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+                    auto big = c->createComponentSnapshot (c->getLocalBounds(), true, 1.0f);
+                    auto fb = outBase.getSiblingFile (outBase.getFileNameWithoutExtension() + "_transport_big.png");
+                    fb.deleteFile();
+                    juce::FileOutputStream osb (fb);
+                    juce::PNGImageFormat().writeImageToStream (big, osb);
+                    std::cout << "transport window resized to " << c->getWidth() << "x" << c->getHeight() << std::endl;
                 }
 
     main.setTransportDetached (false);

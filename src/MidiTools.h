@@ -34,6 +34,16 @@ namespace MidiTools
     /** Makes each note run up to the next one (legato). */
     void legato (te::MidiClip&, const juce::Array<te::MidiNote*>& notes = {});
 
+    /** While true, the tools don't start their own undo step (so a tool run across
+        several parts undoes in one go). */
+    inline bool& batching()   { static bool b = false; return b; }
+
+    struct ScopedBatch
+    {
+        ScopedBatch (juce::UndoManager& um, const juce::String& name)   { um.beginNewTransaction (name); batching() = true; }
+        ~ScopedBatch()                                                   { batching() = false; }
+    };
+
     /** Edit-timeline beat of a note's start (the grid is measured from bar 1). */
     double getEditBeat (te::MidiClip&, const te::MidiNote&);
 }
