@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Session.h"
+#include "SnapBox.h"
 
 //==============================================================================
 /** Shared horizontal view for everything in the editor (tempo lane, ruler, track). */
@@ -63,6 +64,7 @@ private:
     juce::Label trackLabel { {}, "Track" };
     juce::TextButton zoomIn { "+" }, zoomOut { "-" }, fitButton { "Fit" }, closeButton { "Close" };
     juce::ToggleButton followButton { "Follow selection" };
+    SnapBox snapBox { session };
 
     std::unique_ptr<TempoLane> tempoLane;
     std::unique_ptr<SeqRuler> ruler;

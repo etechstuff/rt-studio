@@ -877,7 +877,8 @@ private:
 
     double snap (double beat) const
     {
-        if (juce::ModifierKeys::getCurrentModifiers().isAltDown())
+        // Snap Off (or Option held) = free; otherwise notes land on the piano roll's Grid.
+        if (juce::ModifierKeys::getCurrentModifiers().isAltDown() || session.getSnapBeats() <= 0.0)
             return beat;
 
         return std::round (beat / gridBeats) * gridBeats;
@@ -1671,6 +1672,7 @@ SequenceEditor::SequenceEditor (Session& s) : session (s)
     followButton.setToggleState (true, juce::dontSendNotification);
     followButton.setTooltip ("Show whichever track is selected in the Tracks window or mixer");
     addAndMakeVisible (followButton);
+    addAndMakeVisible (snapBox);
 
     for (auto b : { &zoomOut, &zoomIn, &fitButton, &closeButton })
         addAndMakeVisible (b);
@@ -1815,7 +1817,9 @@ void SequenceEditor::resized()
     trackLabel.setBounds (top.removeFromLeft (50));
     trackBox.setBounds (top.removeFromLeft (300));
     top.removeFromLeft (10);
-    followButton.setBounds (top.removeFromLeft (170));
+    followButton.setBounds (top.removeFromLeft (160));
+    top.removeFromLeft (6);
+    snapBox.setBounds (top.removeFromLeft (130));
     closeButton.setBounds (top.removeFromRight (70));
     top.removeFromRight (12);
     fitButton.setBounds (top.removeFromRight (52));

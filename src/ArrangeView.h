@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Session.h"
+#include "SnapBox.h"
 
 //==============================================================================
 struct TimelineState
@@ -79,8 +80,7 @@ private:
 
     juce::TextButton addTrackButton { "+ Track" }, zoomInButton { "+" }, zoomOutButton { "-" },
                      fitButton { "Fit" }, importButton { "Import..." };
-    juce::ComboBox snapBox;
-    juce::Label snapLabel { {}, "Snap" };
+    SnapBox snapBox { session };
     std::unique_ptr<TimelineRuler> ruler;
     juce::Viewport viewport;
     juce::Component rowsHolder;

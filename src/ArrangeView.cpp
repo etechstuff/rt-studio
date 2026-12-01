@@ -1095,22 +1095,6 @@ ArrangeView::ArrangeView (Session& s)
     addTrackButton.setTooltip ("Add a track");
     addTrackButton.onClick = [this] { showAddTrackMenu(); };
 
-    snapLabel.setFont (Theme::font (Theme::fontNormal));
-    snapLabel.setJustificationType (juce::Justification::centredRight);
-    addAndMakeVisible (snapLabel);
-
-    snapBox.addItem ("Off", 1);
-    snapBox.addItem ("Bar", 2);
-    snapBox.addItem ("1/4", 3);
-    snapBox.addItem ("1/8", 4);
-    snapBox.addItem ("1/16", 5);
-    snapBox.addItem ("1/8 T", 6);
-    snapBox.setTooltip ("Grid that clips, the playhead and the loop snap to. Hold Alt (Option) while dragging to ignore it.");
-    snapBox.onChange = [this]
-    {
-        static const double values[] = { 0.0, 100.0, 1.0, 0.5, 0.25, 1.0 / 3.0 };
-        session.setSnapBeats (values[juce::jlimit (0, 5, snapBox.getSelectedId() - 1)]);
-    };
     addAndMakeVisible (snapBox);
 
     for (auto b : { &zoomOutButton, &zoomInButton, &fitButton, &importButton })
@@ -1219,9 +1203,7 @@ void ArrangeView::resized()
 
     addTrackButton.setBounds (tb.removeFromLeft (110));
     tb.removeFromLeft (16);
-    snapLabel.setBounds (tb.removeFromLeft (50));
-    tb.removeFromLeft (4);
-    snapBox.setBounds (tb.removeFromLeft (90));
+    snapBox.setBounds (tb.removeFromLeft (130));
     tb.removeFromLeft (16);
     importButton.setBounds (tb.removeFromLeft (100));
 
@@ -1398,9 +1380,7 @@ void ArrangeView::changeListenerCallback (juce::ChangeBroadcaster*)
         {
             currentEdit->state.addListener (this);
 
-            const double snap = session.getSnapBeats();
-            snapBox.setSelectedId (snap <= 0.0 ? 1 : snap >= 99.0 ? 2 : snap >= 1.0 ? 3
-                                   : snap >= 0.5 ? 4 : snap >= 0.3 ? 6 : 5, juce::dontSendNotification);
+            snapBox.sync();
             tl.scrollBeats = 0.0;
         }
 

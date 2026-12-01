@@ -21,6 +21,9 @@ Recording
   - Input Quantize for MIDI while recording (MIDI menu).
 
 Editing
+  - Snap to grid: the Snap box (in the Tracks window and the Edit window - it's one setting)
+    picks Off, Bar, 1/4, 1/8, 1/16 or 1/8 T. Moves, trims, splits, the playhead and the loop
+    land on it; in the piano roll notes land on its Grid. Hold Option/Alt to ignore it.
   - Drag parts to move them (snap to the grid; hold Option/Alt to move freely).
   - Drag the edges of a part to trim it. Drag a part onto another track of the same type.
   - Split at playhead (Cmd+T), Duplicate (Cmd+D), Delete, Undo/Redo (Cmd+Z / Shift+Cmd+Z).

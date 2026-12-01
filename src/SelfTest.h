@@ -619,6 +619,19 @@ inline bool runSelfTest (te::Engine& engine, juce::File dir)
         ts.removeTempo (1, false);
         check (ts.getNumTempos() == 1, "editor: tempo change removed");
 
+        // One snap setting, shown in both the Tracks window and the editor
+        {
+            SnapBox a (s), b (s);
+            const double before = s.getSnapBeats();
+            a.setSelectedId (5, juce::sendNotificationSync);   // 1/16
+            b.sync();
+            check (std::abs (s.getSnapBeats() - 0.25) < 1e-9 && b.getSelectedId() == 5, "snap to grid: one setting shared by every Snap box");
+            a.setSelectedId (1, juce::sendNotificationSync);
+            check (s.getSnapBeats() <= 0.0 && s.snapTime (te::TimePosition::fromSeconds (1.2345)) == te::TimePosition::fromSeconds (1.2345),
+                   "snap to grid: Off lets things go anywhere");
+            s.setSnapBeats (before);
+        }
+
         s.deleteTrack (*midi);
     }
 
