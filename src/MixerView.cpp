@@ -1,6 +1,7 @@
 #include "MixerView.h"
 #include "Meters.h"
 #include "PluginMenus.h"
+#include "RouteBox.h"
 
 //==============================================================================
 /** One insert slot: shows a plug-in, or "+" to add one. */
@@ -110,7 +111,7 @@ private:
 class ChannelStrip : public juce::Component
 {
 public:
-    static constexpr int numSlots = 6;
+    static constexpr int numSlots = 4;
 
     /** Track strip. */
     ChannelStrip (Session& s, te::AudioTrack::Ptr t, std::function<void()> pm)
@@ -240,10 +241,16 @@ public:
             armButton.setEnabled (kind != TrackKind::auxInput);
             monitorButton.setEnabled (! Session::isMidiKind (kind));
 
-            inputLabel.setFont (Theme::font (Theme::fontSmall - 1.0f));
-            inputLabel.setColour (juce::Label::textColourId, Theme::textDim);
-            inputLabel.setJustificationType (juce::Justification::centred);
-            addAndMakeVisible (inputLabel);
+            inBox = std::make_unique<RouteBox> (session, track, RouteBox::Kind::input);
+            outBox = std::make_unique<RouteBox> (session, track, RouteBox::Kind::output);
+            addAndMakeVisible (*inBox);
+            addAndMakeVisible (*outBox);
+
+            meter.setDisplayChannels (kind == TrackKind::monoAudio || (kind == TrackKind::auxInput && isMonoAuxInput()) ? 1 : 2);
+        }
+        else
+        {
+            meter.setDisplayChannels (2);
         }
 
         refresh();
@@ -277,17 +284,13 @@ public:
             armButton.setToggleState (session.isArmed (*track), juce::dontSendNotification);
             monitorButton.setToggleState (session.isMonitoring (*track), juce::dontSendNotification);
 
-            juce::String in;
+            monitorButton.setEnabled (! Session::isMidiKind (kind) && ! session.isMonitoringFixed (*track));
 
-            if (kind == TrackKind::midi)
-                in = "to " + track->getOutput().getOutputName();
-            else if (auto dev = session.getTrackInput (*track))
-                in = dev->getName();
-            else
-                in = Session::isMidiKind (kind) ? "All MIDI in" : "No input";
+            if (kind == TrackKind::auxInput)
+                meter.setDisplayChannels (isMonoAuxInput() ? 1 : 2);
 
-            if (inputLabel.getText() != in)
-                inputLabel.setText (in, juce::dontSendNotification);
+            if (inBox != nullptr && ! inBox->isPopupActive())  inBox->refresh();
+            if (outBox != nullptr && ! outBox->isPopupActive()) outBox->refresh();
         }
 
         for (auto s : slots)
@@ -314,6 +317,12 @@ public:
         g.setFont (Theme::font (Theme::fontSmall - 2.0f, true));
         g.drawText ("INSERTS", insertsTitle, juce::Justification::centredLeft);
         g.drawText ("PAN", insertsTitle.withY (pan.getY() - 2).withHeight (12), juce::Justification::centredLeft);
+
+        if (inBox != nullptr)
+        {
+            g.drawText ("IN", inBox->getBounds().withX (inBox->getX()).translated (0, -13).withHeight (12), juce::Justification::centredLeft);
+            g.drawText ("OUT", outBox->getBounds().translated (0, -13).withHeight (12), juce::Justification::centredLeft);
+        }
 
         // recessed fader well
         auto well = fader.getBounds().getUnion (meter.getBounds()).toFloat().expanded (4.0f, 2.0f);
@@ -346,11 +355,7 @@ public:
 
         nameLabel.setBounds (r.removeFromTop (24).reduced (2, 0));
         kindLabel.setBounds (r.removeFromTop (14));
-
-        if (! isMaster())
-            inputLabel.setBounds (r.removeFromTop (16));
-        else
-            r.removeFromTop (16);
+        r.removeFromTop (4);
 
         insertsTitle = r.removeFromTop (16);
 
@@ -363,6 +368,19 @@ public:
         r.removeFromTop (8);
         pan.setBounds (r.removeFromTop (62).withSizeKeepingCentre (62, 62));
         panLabel.setBounds (r.removeFromTop (16));
+
+        if (! isMaster())
+        {
+            // Input and output at the very bottom of the strip, DP style.
+            outBox->setBounds (r.removeFromBottom (26));
+            r.removeFromBottom (15);
+            inBox->setBounds (r.removeFromBottom (26));
+            r.removeFromBottom (15);
+        }
+        else
+        {
+            r.removeFromBottom (82);
+        }
 
         if (! isMaster())
         {
@@ -402,7 +420,17 @@ private:
 
     juce::OwnedArray<InsertSlot> slots;
     juce::Rectangle<int> insertsTitle;
-    juce::Label nameLabel, kindLabel, inputLabel, panLabel, dbLabel, peakLabel;
+    juce::Label nameLabel, kindLabel, panLabel, dbLabel, peakLabel;
+    std::unique_ptr<RouteBox> inBox, outBox;
+
+    bool isMonoAuxInput() const
+    {
+        if (auto dev = session.getTrackInput (*track))
+            if (auto wi = dynamic_cast<te::WaveInputDevice*> (dev))
+                return wi->getChannels().size() == 1;
+
+        return true;
+    }
     juce::Slider pan, fader;
     LevelMeter meter;
     juce::TextButton muteButton { "M" }, soloButton { "S" }, armButton { "R" }, monitorButton { "I" };
@@ -485,7 +513,7 @@ void MixerView::rebuild()
     {
         auto pm = [this] { if (onOpenPluginManager) onOpenPluginManager(); };
 
-        for (auto t : te::getAudioTracks (*edit))
+        for (auto t : session.getTracks())
         {
             auto strip = strips.add (new ChannelStrip (session, t, pm));
             stripHolder.addAndMakeVisible (strip);

@@ -22,13 +22,16 @@ public:
 
     void setSource (SourceFn fn)  { detach(); getSource = std::move (fn); }
 
+    /** 1 = one bar (mono track), 2 = two bars (stereo), 0 = follow the signal. */
+    void setDisplayChannels (int n)  { displayChannels = n; repaint(); }
+
     void paint (juce::Graphics& g) override
     {
         auto r = getLocalBounds().toFloat();
         g.setColour (juce::Colours::black.withAlpha (0.55f));
         g.fillRoundedRectangle (r, 2.0f);
 
-        const int numChans = juce::jmax (1, juce::jmin (2, numChannels));
+        const int numChans = displayChannels > 0 ? displayChannels : juce::jmax (1, juce::jmin (2, numChannels));
         const float gap = 2.0f;
         auto inner = r.reduced (2.0f);
         auto clipH = vertical ? 5.0f : 0.0f;
@@ -109,7 +112,7 @@ private:
     juce::WeakReference<te::LevelMeasurer> current;
     te::LevelMeasurer::Client client;
     bool vertical;
-    int numChannels = 2;
+    int numChannels = 2, displayChannels = 0;
     std::array<float, 2> levels { -100.0f, -100.0f }, holds { -100.0f, -100.0f };
     std::array<int, 2> holdTimers { 0, 0 };
     bool clipped = false;
@@ -143,9 +146,15 @@ private:
         {
             numChannels = juce::jmax (1, client.getNumChannelsUsed());
 
+            float dbs[2] = { client.getAndClearAudioLevel (0).dB,
+                             client.getAndClearAudioLevel (juce::jmin (1, numChannels - 1)).dB };
+
+            if (displayChannels == 1)
+                dbs[0] = dbs[1] = juce::jmax (dbs[0], dbs[1]);   // one bar: the louder side
+
             for (int ch = 0; ch < 2; ++ch)
             {
-                auto db = client.getAndClearAudioLevel (juce::jmin (ch, numChannels - 1)).dB;
+                auto db = dbs[ch];
                 auto& lv = levels[(size_t) ch];
                 auto newLevel = db > lv ? db : lv - 1.2f;   // ~36 dB/s fall
 

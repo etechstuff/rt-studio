@@ -10,7 +10,8 @@ enum class TrackKind
     stereoAudio,
     instrument,
     midi,
-    auxInput
+    auxInput,
+    bus          // hidden: Bus 1-10
 };
 
 juce::String getTrackKindName (TrackKind);
@@ -24,6 +25,8 @@ namespace RTIDs
     inline const juce::Identifier rtOverdub   { "rtOverdub" };
     inline const juce::Identifier rtSnap      { "rtSnap" };
     inline const juce::Identifier rtInputQuantise { "rtInputQuantise" };
+    inline const juce::Identifier rtBusIndex  { "rtBusIndex" };
+    inline const juce::Identifier rtHidden    { "rtHidden" };
 }
 
 //==============================================================================
@@ -82,6 +85,24 @@ public:
     //==============================================================================
     te::AudioTrack* addTrack (TrackKind, juce::String name = {}, te::Plugin::Ptr instrument = {});
     static TrackKind getKind (const te::Track&);
+
+    /** The tracks you see (buses are hidden). */
+    juce::Array<te::AudioTrack*> getTracks() const;
+
+    static constexpr int numBuses = 10;
+    te::AudioTrack* getBusTrack (int index, bool createIfMissing);
+    static int getBusIndexForTrack (const te::Track&);
+    static juce::String busChoiceID (int index);
+
+    /** Input/output routing, DP style. IDs: "none", "main", "bus:N", "out:<device>", or an input device ID. */
+    struct RouteChoice { juce::String id, name; };
+    juce::Array<RouteChoice> getInputChoices (TrackKind) const;
+    juce::String getInputChoice (te::AudioTrack&) const;
+    bool setInputChoice (te::AudioTrack&, const juce::String& id);
+    juce::Array<RouteChoice> getOutputChoices (te::AudioTrack&) const;
+    juce::String getOutputChoice (te::AudioTrack&) const;
+    bool setOutputChoice (te::AudioTrack&, const juce::String& id);
+    static juce::String getChoiceName (const juce::Array<RouteChoice>&, const juce::String& id);
     static bool isMidiKind (TrackKind k)            { return k == TrackKind::instrument || k == TrackKind::midi; }
     void deleteTrack (te::Track&);
 
@@ -93,6 +114,9 @@ public:
     bool isArmed (te::AudioTrack&) const;
     void setArmed (te::AudioTrack&, bool);
     bool isMonitoring (te::AudioTrack&) const;
+    bool isMonitoringFixed (te::AudioTrack&) const;
+    /** The hidden Aux Return a bus-listening track uses (nullptr if it isn't listening to a bus). */
+    static te::Plugin* getBusReturn (te::AudioTrack&);
     void setMonitoring (te::AudioTrack&, bool);
 
     /** Level of the input feeding this track (for meters while armed). */
@@ -179,6 +203,7 @@ private:
     void reapplyDevices();
     juce::String deviceSignature;
     void setupNewTrack (te::AudioTrack&, TrackKind);
+    void updateBusListener (te::AudioTrack&);
     void updateMonitorModes();
     void applyOverdubToDevices();
     void ensureMasterMeter();

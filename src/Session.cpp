@@ -10,6 +10,7 @@ juce::String getTrackKindName (TrackKind k)
         case TrackKind::instrument:  return "Instrument";
         case TrackKind::midi:        return "MIDI";
         case TrackKind::auxInput:    return "Aux Input";
+        case TrackKind::bus:         return "Bus";
     }
     return {};
 }
@@ -23,6 +24,7 @@ juce::String getTrackKindShortName (TrackKind k)
         case TrackKind::instrument:  return "INST";
         case TrackKind::midi:        return "MIDI";
         case TrackKind::auxInput:    return "AUX IN";
+        case TrackKind::bus:         return "BUS";
     }
     return {};
 }
@@ -191,7 +193,7 @@ void Session::prepareEdit()
         if (! t->state.hasProperty (RTIDs::rtKind))
             t->state.setProperty (RTIDs::rtKind, (int) TrackKind::monoAudio, nullptr);
 
-    for (auto t : te::getAudioTracks (*edit))
+    for (auto t : getTracks())
         if (isMidiKind (getKind (*t)))
         {
             midiThruTrack = t;
@@ -227,11 +229,11 @@ void Session::reapplyDevices()
     setInputQuantise (getInputQuantise());
 
     // Re-apply the saved input choices (the device list can change between sessions).
-    for (auto t : te::getAudioTracks (*edit))
+    for (auto t : getTracks())
     {
         auto kind = getKind (*t);
 
-        if (! isMidiKind (kind) && getTrackInput (*t) == nullptr)
+        if (! isMidiKind (kind) && getTrackInput (*t) == nullptr && t->state[RTIDs::rtInput].toString().isNotEmpty())
         {
             auto inputs = getSuitableInputs (kind);
             auto wanted = t->state[RTIDs::rtInput].toString();
@@ -246,6 +248,11 @@ void Session::reapplyDevices()
     }
 
     updateMonitorModes();
+
+    for (auto t : getTracks())
+        if (getInputChoice (*t).startsWith ("bus:"))
+            updateBusListener (*t);
+
     refreshMidiRouting();
 }
 
@@ -322,20 +329,81 @@ void Session::closeSong()
 //==============================================================================
 TrackKind Session::getKind (const te::Track& t)
 {
-    return (TrackKind) juce::jlimit (0, 4, (int) t.state.getProperty (RTIDs::rtKind, 0));
+    return (TrackKind) juce::jlimit (0, 5, (int) t.state.getProperty (RTIDs::rtKind, 0));
+}
+
+juce::Array<te::AudioTrack*> Session::getTracks() const
+{
+    juce::Array<te::AudioTrack*> result;
+
+    if (edit != nullptr)
+        for (auto t : te::getAudioTracks (*edit))
+            if (getKind (*t) != TrackKind::bus)
+                result.add (t);
+
+    return result;
+}
+
+te::AudioTrack* Session::getBusTrack (int index, bool createIfMissing)
+{
+    if (edit == nullptr || index < 0 || index >= numBuses)
+        return nullptr;
+
+    for (auto t : te::getAudioTracks (*edit))
+        if (getKind (*t) == TrackKind::bus && (int) t->state.getProperty (RTIDs::rtBusIndex, -1) == index)
+            return t;
+
+    if (! createIfMissing)
+        return nullptr;
+
+    // Buses are hidden tracks at the end: whatever is sent to "Bus N" is summed here,
+    // and any track whose input is "Bus N" records/hears this track's output.
+    te::Track* last = nullptr;
+
+    for (auto t : te::getAllTracks (*edit))
+        if (t->isAudioTrack())
+            last = t;
+
+    auto bus = edit->insertNewAudioTrack (te::TrackInsertPoint (nullptr, last), nullptr, false);
+
+    if (bus == nullptr)
+        return nullptr;
+
+    bus->state.setProperty (RTIDs::rtKind, (int) TrackKind::bus, nullptr);
+    bus->state.setProperty (RTIDs::rtBusIndex, index, nullptr);
+    bus->setName ("Bus " + juce::String (index + 1));
+    bus->getOutput().setOutputToNone();
+
+    // Everything summed on the bus goes out on internal aux bus N (post-fader),
+    // where listening tracks pick it up with a hidden Aux Return.
+    if (auto send = edit->getPluginCache().createNewPlugin (te::AuxSendPlugin::xmlTypeName, {}))
+    {
+        send->state.setProperty (te::IDs::busNum, index, nullptr);
+        send->state.setProperty (RTIDs::rtHidden, true, nullptr);
+        bus->pluginList.insertPlugin (send, -1, nullptr);
+
+        if (auto as = dynamic_cast<te::AuxSendPlugin*> (send.get()))
+            as->setGainDb (0.0f);
+    }
+
+    return bus.get();
+}
+
+int Session::getBusIndexForTrack (const te::Track& t)
+{
+    return getKind (t) == TrackKind::bus ? (int) t.state.getProperty (RTIDs::rtBusIndex, -1) : -1;
 }
 
 te::AudioTrack* Session::addTrack (TrackKind kind, juce::String name, te::Plugin::Ptr instrument)
 {
-    if (edit == nullptr)
+    if (edit == nullptr || kind == TrackKind::bus)
         return nullptr;
 
-    auto allTracks = te::getAllTracks (*edit);
+    // New tracks go after the last user track (buses stay at the very end).
     te::Track* last = nullptr;
 
-    for (auto t : allTracks)
-        if (t->isAudioTrack())
-            last = t;
+    for (auto t : getTracks())
+        last = t;
 
     auto track = edit->insertNewAudioTrack (te::TrackInsertPoint (nullptr, last), nullptr, true);
 
@@ -346,7 +414,7 @@ te::AudioTrack* Session::addTrack (TrackKind kind, juce::String name, te::Plugin
     {
         int count = 1;
 
-        for (auto t : te::getAudioTracks (*edit))
+        for (auto t : getTracks())
             if (t != track.get() && getKind (*t) == kind)
                 ++count;
 
@@ -373,7 +441,7 @@ void Session::setupNewTrack (te::AudioTrack& track, TrackKind kind)
 {
     track.state.setProperty (RTIDs::rtKind, (int) kind, nullptr);
     track.state.setProperty (RTIDs::rtMonitor, kind == TrackKind::auxInput, nullptr);
-    track.setColour (Theme::trackColour (te::getAudioTracks (*edit).indexOf (&track)));
+    track.setColour (Theme::trackColour (getTracks().indexOf (&track)));
 
     if (isMidiKind (kind))
     {
@@ -386,21 +454,44 @@ void Session::setupNewTrack (te::AudioTrack& track, TrackKind kind)
     // Give each new audio track the next free input of the right width.
     auto inputs = getSuitableInputs (kind);
 
-    if (inputs.isEmpty())
-        return;
+    if (! inputs.isEmpty())
+    {
+        int sameKind = 0;
 
-    int sameKind = 0;
+        for (auto t : getTracks())
+            if (t != &track && getKind (*t) == kind)
+                ++sameKind;
 
-    for (auto t : te::getAudioTracks (*edit))
-        if (t != &track && getKind (*t) == kind)
-            ++sameKind;
+        setTrackInput (track, inputs[sameKind % inputs.size()]);
+    }
 
-    setTrackInput (track, inputs[sameKind % inputs.size()]);
+    // An aux brings an input onto the next free bus, ready for a track to record it.
+    if (kind == TrackKind::auxInput)
+    {
+        for (int b = 0; b < numBuses; ++b)
+        {
+            bool used = false;
+
+            for (auto t : getTracks())
+                if (t != &track && getOutputChoice (*t) == busChoiceID (b))
+                    used = true;
+
+            if (! used)
+            {
+                setOutputChoice (track, busChoiceID (b));
+                status (track.getName() + ": input goes to Bus " + juce::String (b + 1)
+                          + ". Set a track's input to Bus " + juce::String (b + 1) + " to record it.");
+                break;
+            }
+        }
+    }
+
+    edit->restartPlayback();
 }
 
 void Session::deleteTrack (te::Track& t)
 {
-    if (edit == nullptr || edit->getTransport().isRecording())
+    if (edit == nullptr || edit->getTransport().isRecording() || getKind (t) == TrackKind::bus)
         return;
 
     if (&t == midiThruTrack.get())
@@ -408,7 +499,7 @@ void Session::deleteTrack (te::Track& t)
 
     selection.deselectAll();
     edit->deleteTrack (&t);
-    updateMonitorModes();
+    edit->restartPlayback();
     refreshMidiRouting();
 }
 
@@ -429,8 +520,10 @@ juce::Array<te::InputDevice*> Session::getSuitableInputs (TrackKind kind) const
 
     const uint32_t wantedChannels = kind == TrackKind::stereoAudio ? 2u : 1u;
 
+    // An aux can bring in a mono input (mic) or a stereo pair (keyboard, outboard gear).
     for (auto wi : dm.getWaveInputDevices())
-        if (wi->isEnabled() && wi->getChannels().size() == wantedChannels)
+        if (wi->isEnabled() && (wi->getChannels().size() == wantedChannels
+                                 || (kind == TrackKind::auxInput && wi->getChannels().size() == 2)))
             result.add (wi);
 
     return result;
@@ -440,7 +533,7 @@ static bool instanceMatchesTrackKind (te::InputDeviceInstance& idi, bool midi)
 {
     auto type = idi.getInputDevice().getDeviceType();
     return midi ? type == te::InputDevice::physicalMidiDevice
-                : type == te::InputDevice::waveDevice;
+                : (type == te::InputDevice::waveDevice || type == te::InputDevice::trackWaveDevice);
 }
 
 te::InputDevice* Session::getTrackInput (te::AudioTrack& track) const
@@ -485,7 +578,7 @@ void Session::setTrackInput (te::AudioTrack& track, te::InputDevice* device)
         return;
     }
 
-    const bool wasArmed = isArmed (track);
+    const bool wasArmed = (bool) track.state.getProperty ("rtArmed", false);
 
     for (auto idi : edit->getAllInputDevices())
         if (instanceMatchesTrackKind (*idi, false) && te::isOnTargetTrack (*idi, track, 0))
@@ -506,12 +599,225 @@ void Session::setTrackInput (te::AudioTrack& track, te::InputDevice* device)
     updateMonitorModes();
 }
 
+//==============================================================================
+juce::String Session::busChoiceID (int index)        { return "bus:" + juce::String (index); }
+
+static int busIndexFromChoice (const juce::String& id)
+{
+    return id.startsWith ("bus:") ? id.fromFirstOccurrenceOf ("bus:", false, false).getIntValue() : -1;
+}
+
+juce::Array<Session::RouteChoice> Session::getInputChoices (TrackKind kind) const
+{
+    juce::Array<RouteChoice> result;
+
+    if (isMidiKind (kind))
+    {
+        result.add ({ {}, "All MIDI inputs" });
+
+        for (auto in : getSuitableInputs (kind))
+            result.add ({ in->getDeviceID(), in->getName() });
+
+        return result;
+    }
+
+    result.add ({ "none", "No input" });
+
+    for (auto in : getSuitableInputs (kind))
+        result.add ({ in->getDeviceID(), in->getName() });
+
+    // Aux inputs bring outside audio in; everything else can also take a bus.
+    if (kind != TrackKind::auxInput)
+        for (int b = 0; b < numBuses; ++b)
+            result.add ({ busChoiceID (b), "Bus " + juce::String (b + 1) });
+
+    return result;
+}
+
+juce::String Session::getInputChoice (te::AudioTrack& track) const
+{
+    auto kind = getKind (track);
+
+    if (isMidiKind (kind))
+        return track.state[RTIDs::rtInput].toString();
+
+    if (auto stored = track.state[RTIDs::rtInput].toString(); stored.startsWith ("bus:"))
+        return stored;
+
+    auto dev = getTrackInput (track);
+
+    if (dev == nullptr)
+        return "none";
+
+    if (dev->getDeviceType() == te::InputDevice::trackWaveDevice && edit != nullptr)
+        for (auto t : te::getAudioTracks (*edit))
+            if (getKind (*t) == TrackKind::bus && &t->getWaveInputDevice() == dev)
+                return busChoiceID (getBusIndexForTrack (*t));
+
+    return dev->getDeviceID();
+}
+
+bool Session::setInputChoice (te::AudioTrack& track, const juce::String& id)
+{
+    if (edit == nullptr)
+        return false;
+
+    auto kind = getKind (track);
+
+    if (isMidiKind (kind))
+    {
+        for (auto in : getSuitableInputs (kind))
+            if (in->getDeviceID() == id)
+            {
+                setTrackInput (track, in);
+                return true;
+            }
+
+        setTrackInput (track, nullptr);   // all MIDI inputs
+        return true;
+    }
+
+    if (auto b = busIndexFromChoice (id); b >= 0)
+    {
+        if (getOutputChoice (track) == id)
+        {
+            status ("A track can't take its input from the same bus it sends to (that would feed back).");
+            return false;
+        }
+
+        if (getBusTrack (b, true) == nullptr)
+            return false;
+
+        setTrackInput (track, nullptr);                                  // drop any hardware input
+        track.state.setProperty (RTIDs::rtInput, id, nullptr);
+        track.state.setProperty (RTIDs::rtMonitor, true, nullptr);       // heard by default, like an aux
+        updateBusListener (track);
+        return true;
+    }
+
+    const bool wasBus = getInputChoice (track).startsWith ("bus:");
+
+    if (id == "none" || id.isEmpty())
+    {
+        setTrackInput (track, nullptr);
+        if (wasBus) updateBusListener (track);
+        edit->restartPlayback();
+        return true;
+    }
+
+    for (auto in : getSuitableInputs (kind))
+        if (in->getDeviceID() == id)
+        {
+            setTrackInput (track, in);
+            if (wasBus) updateBusListener (track);
+            edit->restartPlayback();
+            return true;
+        }
+
+    return false;
+}
+
+juce::Array<Session::RouteChoice> Session::getOutputChoices (te::AudioTrack& track) const
+{
+    juce::Array<RouteChoice> result;
+    auto& dm = engine.getDeviceManager();
+
+    if (getKind (track) == TrackKind::midi)
+    {
+        result.add ({ "midi:default", "Default MIDI out" });
+
+        for (int i = 0; i < dm.getNumMidiOutDevices(); ++i)
+            if (auto mo = dm.getMidiOutDevice (i); mo != nullptr && mo->isEnabled())
+                result.add ({ "out:" + mo->getDeviceID(), mo->getName() });
+
+        return result;
+    }
+
+    result.add ({ "main", "Main Out" });
+
+    for (int b = 0; b < numBuses; ++b)
+        result.add ({ busChoiceID (b), "Bus " + juce::String (b + 1) });
+
+    for (int i = 0; i < dm.getNumWaveOutDevices(); ++i)
+        if (auto wo = dm.getWaveOutDevice (i); wo != nullptr && wo->isEnabled())
+            result.add ({ "out:" + wo->getDeviceID(), wo->getName() });
+
+    return result;
+}
+
+juce::String Session::getOutputChoice (te::AudioTrack& track) const
+{
+    auto& out = track.getOutput();
+
+    if (auto dest = out.getDestinationTrack())
+        if (auto b = getBusIndexForTrack (*dest); b >= 0)
+            return busChoiceID (b);
+
+    if (getKind (track) == TrackKind::midi)
+        return out.usesDefaultMIDIOut() ? juce::String ("midi:default") : "out:" + out.getOutputDeviceID();
+
+    if (out.usesDefaultAudioOut())
+        return "main";
+
+    auto id = out.getOutputDeviceID();
+    return id.isEmpty() ? juce::String ("main") : "out:" + id;
+}
+
+bool Session::setOutputChoice (te::AudioTrack& track, const juce::String& id)
+{
+    if (edit == nullptr || edit->getTransport().isRecording())
+        return false;
+
+    auto& out = track.getOutput();
+
+    if (auto b = busIndexFromChoice (id); b >= 0)
+    {
+        if (getInputChoice (track) == id)
+        {
+            status ("A track can't send to the same bus it takes its input from (that would feed back).");
+            return false;
+        }
+
+        if (auto bus = getBusTrack (b, true))
+            out.setOutputToTrack (bus);
+    }
+    else if (id == "main")
+    {
+        out.setOutputToDefaultDevice (false);
+    }
+    else if (id == "midi:default")
+    {
+        out.setOutputToDefaultDevice (true);
+    }
+    else if (id.startsWith ("out:"))
+    {
+        out.setOutputToDeviceID (id.substring (4));
+    }
+    else
+    {
+        return false;
+    }
+
+    edit->restartPlayback();
+    return true;
+}
+
+juce::String Session::getChoiceName (const juce::Array<RouteChoice>& choices, const juce::String& id)
+{
+    for (auto& c : choices)
+        if (c.id == id)
+            return c.name;
+
+    return {};
+}
+
+//==============================================================================
 bool Session::isArmed (te::AudioTrack& track) const
 {
     if (edit == nullptr)
         return false;
 
-    if (isMidiKind (getKind (track)))
+    if (isMidiKind (getKind (track)) || getInputChoice (track).startsWith ("bus:"))
         return (bool) track.state.getProperty ("rtArmed", false);
 
     for (auto idi : edit->getAllInputDevices())
@@ -523,7 +829,7 @@ bool Session::isArmed (te::AudioTrack& track) const
 
 void Session::setArmed (te::AudioTrack& track, bool arm)
 {
-    if (edit == nullptr || getKind (track) == TrackKind::auxInput)
+    if (edit == nullptr || getKind (track) == TrackKind::auxInput || getKind (track) == TrackKind::bus)
         return;
 
     track.state.setProperty ("rtArmed", arm, nullptr);
@@ -534,11 +840,95 @@ void Session::setArmed (te::AudioTrack& track, bool arm)
         return;
     }
 
+    if (getInputChoice (track).startsWith ("bus:"))
+    {
+        updateBusListener (track);
+        return;
+    }
+
     for (auto idi : edit->getAllInputDevices())
         if (instanceMatchesTrackKind (*idi, false) && te::isOnTargetTrack (*idi, track, 0))
             idi->setRecordingEnabled (track.itemID, arm);
+}
 
-    updateMonitorModes();
+te::Plugin* Session::getBusReturn (te::AudioTrack& track)
+{
+    for (auto p : track.pluginList)
+        if (dynamic_cast<te::AuxReturnPlugin*> (p) != nullptr && (bool) p->state.getProperty (RTIDs::rtHidden, false))
+            return p;
+
+    return nullptr;
+}
+
+void Session::updateBusListener (te::AudioTrack& track)
+{
+    if (edit == nullptr)
+        return;
+
+    const auto choice = getInputChoice (track);
+    const int b = busIndexFromChoice (choice);
+    auto existing = getBusReturn (track);
+
+    // Not listening to a bus any more: tidy up.
+    if (b < 0)
+    {
+        if (existing != nullptr)
+            existing->deleteFromParent();
+
+        edit->restartPlayback();
+        return;
+    }
+
+    auto bus = getBusTrack (b, true);
+
+    if (bus == nullptr)
+        return;
+
+    // Hidden Aux Return at the head of the chain: plays (and exports) the bus when monitoring.
+    if (existing == nullptr)
+    {
+        if (auto ret = edit->getPluginCache().createNewPlugin (te::AuxReturnPlugin::xmlTypeName, {}))
+        {
+            ret->state.setProperty (RTIDs::rtHidden, true, nullptr);
+            track.pluginList.insertPlugin (ret, 0, nullptr);
+            existing = ret.get();
+        }
+    }
+
+    if (existing == nullptr)
+        return;
+
+    existing->state.setProperty (te::IDs::busNum, b, nullptr);
+
+    const bool armed = (bool) track.state.getProperty ("rtArmed", false);
+    const bool monitor = isMonitoring (track);
+
+    // While armed, the bus is recorded (and heard) through the live input instead,
+    // so the return is switched off to avoid hearing it twice.
+    existing->setEnabled (monitor && ! armed);
+
+    auto& busDevice = bus->getWaveInputDevice();
+
+    if (armed)
+        edit->getEditInputDevices().getInstanceStateForInputDevice (busDevice);
+
+    for (auto idi : edit->getAllInputDevices())
+    {
+        if (&idi->getInputDevice() != &busDevice)
+            continue;
+
+        const bool targeted = idi->getTargets().contains (track.itemID);
+
+        if (armed && ! targeted)
+            [[maybe_unused]] auto r = idi->setTarget (track.itemID, false, nullptr, 0);
+        else if (! armed && targeted)
+            [[maybe_unused]] auto r = idi->removeTarget (track.itemID, nullptr);
+
+        if (armed)
+            idi->setRecordingEnabled (track.itemID, true);
+    }
+
+    edit->restartPlayback();
 }
 
 bool Session::isMonitoring (te::AudioTrack& track) const
@@ -546,10 +936,21 @@ bool Session::isMonitoring (te::AudioTrack& track) const
     return (bool) track.state.getProperty (RTIDs::rtMonitor, false);
 }
 
+bool Session::isMonitoringFixed (te::AudioTrack& track) const
+{
+    // Aux inputs always monitor.
+    return getKind (track) == TrackKind::auxInput;
+}
+
 void Session::setMonitoring (te::AudioTrack& track, bool shouldMonitor)
 {
+    // Monitoring is per track (DP style): only this track hears its input live.
     track.state.setProperty (RTIDs::rtMonitor, shouldMonitor || getKind (track) == TrackKind::auxInput, nullptr);
-    updateMonitorModes();
+
+    if (getInputChoice (track).startsWith ("bus:"))
+        updateBusListener (track);
+    else if (edit != nullptr)
+        edit->restartPlayback();
 }
 
 te::InputDevice* Session::getAudioInputForMeter (te::AudioTrack& track) const
@@ -562,35 +963,12 @@ te::InputDevice* Session::getAudioInputForMeter (te::AudioTrack& track) const
 
 void Session::updateMonitorModes()
 {
-    if (edit == nullptr)
-        return;
-
-    // An input is monitored all the time if any track using it has its monitor
-    // switched on (aux inputs always do); otherwise it's heard while armed.
-    std::map<te::InputDevice*, bool> wantsMonitor;
-
-    for (auto idi : edit->getAllInputDevices())
-    {
-        if (! instanceMatchesTrackKind (*idi, false))
-            continue;
-
-        auto& dev = idi->getInputDevice();
-        bool on = false;
-
-        for (auto id : idi->getTargets())
-            if (auto t = dynamic_cast<te::AudioTrack*> (te::findTrackForID (*edit, id)))
-                on = on || isMonitoring (*t);
-
-        wantsMonitor[&dev] = wantsMonitor[&dev] || on;
-    }
-
-    for (auto& [dev, on] : wantsMonitor)
-    {
-        auto mode = on ? te::InputDevice::MonitorMode::on : te::InputDevice::MonitorMode::automatic;
-
-        if (dev->getMonitorMode() != mode)
-            dev->setMonitorMode (mode);
-    }
+    // Every audio input stays in "automatic": a track hears its input when it's armed or
+    // its own monitor (I) is on. (Engine patch: per-track monitor, so two tracks on the same
+    // input don't both play it - that was the feedback with Aux + Audio 1.)
+    for (auto wi : engine.getDeviceManager().getWaveInputDevices())
+        if (wi->getMonitorMode() != te::InputDevice::MonitorMode::automatic)
+            wi->setMonitorMode (te::InputDevice::MonitorMode::automatic);
 }
 
 void Session::refreshMidiRouting()
@@ -598,7 +976,7 @@ void Session::refreshMidiRouting()
     if (edit == nullptr || edit->getTransport().isRecording())
         return;
 
-    auto tracks = te::getAudioTracks (*edit);
+    auto tracks = getTracks();
 
     if (auto sel = getSelectedTrack())
         if (isMidiKind (getKind (*sel)))
@@ -885,7 +1263,8 @@ juce::Array<te::Plugin*> Session::getInserts (te::PluginList& list)
 
     for (auto p : list)
         if (dynamic_cast<te::VolumeAndPanPlugin*> (p) == nullptr
-             && dynamic_cast<te::LevelMeterPlugin*> (p) == nullptr)
+             && dynamic_cast<te::LevelMeterPlugin*> (p) == nullptr
+             && ! (bool) p->state.getProperty (RTIDs::rtHidden, false))
             result.add (p);
 
     return result;
@@ -919,12 +1298,18 @@ void Session::insertPlugin (te::PluginList& list, te::Plugin::Ptr p, int insertI
 
         for (int i = 0; i < list.size(); ++i)
             if (dynamic_cast<te::VolumeAndPanPlugin*> (list[i]) != nullptr
-                 || dynamic_cast<te::LevelMeterPlugin*> (list[i]) != nullptr)
+                 || dynamic_cast<te::LevelMeterPlugin*> (list[i]) != nullptr
+                 || dynamic_cast<te::AuxSendPlugin*> (list[i]) != nullptr)
             {
                 listIndex = i;
                 break;
             }
     }
+
+    // A hidden bus return always stays first in the chain.
+    if (listIndex == 0 && list.size() > 0 && dynamic_cast<te::AuxReturnPlugin*> (list[0]) != nullptr
+         && (bool) list[0]->state.getProperty (RTIDs::rtHidden, false))
+        listIndex = 1;
 
     list.insertPlugin (p, listIndex, nullptr);
 }

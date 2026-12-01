@@ -1,6 +1,7 @@
 #include "ArrangeView.h"
 #include "Meters.h"
 #include "PluginMenus.h"
+#include "RouteBox.h"
 
 //==============================================================================
 static void drawGrid (juce::Graphics& g, ArrangeContext& ctx, juce::Rectangle<int> area, bool strong)
@@ -617,9 +618,9 @@ public:
         if (Session::isMidiKind (kind))
             monitorButton.setVisible (false);
 
-        inputBox.setTooltip (Session::isMidiKind (kind) ? "MIDI input for this track" : "Audio input for this track");
-        inputBox.onChange = [this] { inputChosen(); };
-        addAndMakeVisible (inputBox);
+        inputBox = std::make_unique<RouteBox> (ctx.session, track, RouteBox::Kind::input);
+        addAndMakeVisible (*inputBox);
+        meter.setDisplayChannels (kind == TrackKind::monoAudio ? 1 : 2);
 
         if (kind == TrackKind::instrument)
         {
@@ -652,31 +653,10 @@ public:
         muteButton.setToggleState (track->isMuted (false), juce::dontSendNotification);
         soloButton.setToggleState (track->isSolo (false), juce::dontSendNotification);
 
-        // Inputs
-        auto inputs = ctx.session.getSuitableInputs (kind);
-        juce::StringArray names;
+        if (! inputBox->isPopupActive())
+            inputBox->refresh();
 
-        for (auto in : inputs)
-            names.add (in->getName());
-
-        if (names != inputNames || inputBox.getNumItems() == 0)
-        {
-            inputNames = names;
-            inputBox.clear (juce::dontSendNotification);
-            inputBox.addItem (Session::isMidiKind (kind) ? "All MIDI inputs" : "No input", 1);
-
-            for (int i = 0; i < names.size(); ++i)
-                inputBox.addItem (names[i], i + 2);
-        }
-
-        auto current = ctx.session.getTrackInput (*track);
-        int id = 1;
-
-        for (int i = 0; i < inputs.size(); ++i)
-            if (inputs[i] == current)
-                id = i + 2;
-
-        inputBox.setSelectedId (id, juce::dontSendNotification);
+        monitorButton.setEnabled (! ctx.session.isMonitoringFixed (*track));
 
         if (kind == TrackKind::instrument)
         {
@@ -749,7 +729,7 @@ public:
         }
 
         buttons.removeFromLeft (3);
-        inputBox.setBounds (buttons);
+        inputBox->setBounds (buttons);
 
         r.removeFromTop (3);
         auto row3 = r.removeFromTop (22);
@@ -780,8 +760,7 @@ private:
     juce::Label nameLabel, kindLabel;
     juce::TextButton armButton { "R" }, monitorButton { "I" }, muteButton { "M" }, soloButton { "S" };
     juce::TextButton instrumentButton;
-    juce::ComboBox inputBox;
-    juce::StringArray inputNames;
+    std::unique_ptr<RouteBox> inputBox;
     LevelMeter meter;
     bool isThru = false;
     juce::Rectangle<int> thruArea;
@@ -793,14 +772,6 @@ private:
                 return p;
 
         return nullptr;
-    }
-
-    void inputChosen()
-    {
-        auto inputs = ctx.session.getSuitableInputs (kind);
-        auto idx = inputBox.getSelectedId() - 2;
-        ctx.session.setTrackInput (*track, idx >= 0 ? inputs[idx] : nullptr);
-        refresh();
     }
 
     void chooseInstrument()
@@ -1367,7 +1338,7 @@ void ArrangeView::rebuildRows()
 
     if (auto edit = session.getEdit())
     {
-        for (auto t : te::getAudioTracks (*edit))
+        for (auto t : session.getTracks())
         {
             auto row = rows.add (new TrackRow (context, t));
             rowsHolder.addAndMakeVisible (row);

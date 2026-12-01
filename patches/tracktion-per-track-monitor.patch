@@ -1,0 +1,14 @@
+diff --git a/modules/tracktion_engine/playback/devices/tracktion_InputDevice.cpp b/modules/tracktion_engine/playback/devices/tracktion_InputDevice.cpp
+index c0675a3..734d056 100644
+--- a/modules/tracktion_engine/playback/devices/tracktion_InputDevice.cpp
++++ b/modules/tracktion_engine/playback/devices/tracktion_InputDevice.cpp
+@@ -193,7 +193,8 @@ bool InputDeviceInstance::isLivePlayEnabled (const Track& t) const
+         switch (owner.getMonitorMode())
+         {
+             case InputDevice::MonitorMode::on:          return true;
+-            case InputDevice::MonitorMode::automatic:   return isRecordingEnabled (t.itemID);
++            case InputDevice::MonitorMode::automatic:   return isRecordingEnabled (t.itemID)
++                                                               || (bool) t.state.getProperty ("rtMonitor", false); // RT Studio: per-track input monitor
+             case InputDevice::MonitorMode::off:         return false;
+         };
+     }

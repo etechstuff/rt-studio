@@ -124,7 +124,7 @@ inline bool runSelfTest (te::Engine& engine, juce::File dir)
     check (s.getSongFile().existsAsFile(), "song file saved: " + s.getSongFile().getFileName());
     check (s.getSongFolder().getChildFile ("Audio").isDirectory(), "Audio folder created");
 
-    auto tracks = te::getAudioTracks (*edit);
+    auto tracks = s.getTracks();
     check (tracks.size() == 3, "new song starts with 3 tracks");
     check (Session::getKind (*tracks[0]) == TrackKind::monoAudio
             && Session::getKind (*tracks[1]) == TrackKind::stereoAudio
@@ -140,6 +140,28 @@ inline bool runSelfTest (te::Engine& engine, juce::File dir)
     check (auxTrack != nullptr && auxTrack->getName() == "Aux", "aux track is simply named \"Aux\"");
     s.setArmed (*auxTrack, true);
     check (! s.isArmed (*auxTrack), "aux input can't be record-armed");
+
+    // Routing (DP style): aux In -> Bus, track input Bus -> Main
+    check (s.getOutputChoice (*auxTrack) == Session::busChoiceID (0), "new aux sends to Bus 1");
+    check (s.getBusTrack (0, false) != nullptr && ! s.getTracks().contains (s.getBusTrack (0, false)), "Bus 1 exists and is hidden from the track list");
+    check (s.setInputChoice (*tracks[0], Session::busChoiceID (0)) && s.getInputChoice (*tracks[0]) == Session::busChoiceID (0),
+           "a track can take its input from Bus 1");
+    check (s.isMonitoring (*tracks[0]) && Session::getBusReturn (*tracks[0]) != nullptr && Session::getBusReturn (*tracks[0])->isEnabled(),
+           "a track listening to a bus hears it (monitor on, hidden return)");
+    check (Session::getInserts (*tracks[0]).isEmpty() || ! Session::getInserts (*tracks[0]).contains (Session::getBusReturn (*tracks[0])),
+           "the bus return is hidden from the inserts");
+    s.setArmed (*tracks[0], true);
+    check (s.isArmed (*tracks[0]) && ! Session::getBusReturn (*tracks[0])->isEnabled(), "armed bus track records via the live input (return off, no doubling)");
+    s.setArmed (*tracks[0], false);
+    check (! s.setOutputChoice (*tracks[0], Session::busChoiceID (0)), "can't send a track to the bus it listens to (feedback guard)");
+    check (s.getOutputChoice (*tracks[0]) == "main", "track output stays Main Out");
+    check (s.getInputChoices (TrackKind::auxInput).size() >= 1 && s.getInputChoices (TrackKind::monoAudio).size() >= 11,
+           "input lists: hardware inputs + 10 buses");
+    check (s.getOutputChoices (*tracks[0]).size() >= 11, "output lists: Main + 10 buses + hardware outs");
+    s.setInputChoice (*tracks[0], "none");
+    s.setMonitoring (*tracks[0], true);
+    check (s.isMonitoring (*tracks[0]) && ! s.isMonitoring (*tracks[1]), "monitor is per track");
+    s.setMonitoring (*tracks[0], false);
 
     // Transport options
     s.setCountInBars (1);
@@ -313,6 +335,64 @@ inline bool runSelfTest (te::Engine& engine, juce::File dir)
                "plug-in list is saved to settings");
     }
 
+    // Third-party plug-ins (on a Mac: Apple's Audio Units) load, play and open
+    {
+        auto types = engine.getPluginManager().knownPluginList.getTypes();
+        int tried = 0, loaded = 0;
+        auto fx = s.addTrack (TrackKind::stereoAudio, "AU Test");
+
+        for (auto& d : types)
+        {
+            if (tried >= 6 || d.pluginFormatName == "LADSPA")
+                continue;
+
+            ++tried;
+            std::cout << "  ...loading " << d.pluginFormatName << " " << d.manufacturerName << " / " << d.name << std::endl;
+
+            if (auto p = s.createPlugin (d))
+            {
+                auto ep = dynamic_cast<te::ExternalPlugin*> (p.get());
+                const bool ok = ep != nullptr && ep->getAudioPluginInstance() != nullptr;
+                check (ok, "load " + d.name + " (" + d.pluginFormatName + ")");
+
+                if (ok)
+                {
+                    ++loaded;
+
+                    if (d.isInstrument)
+                    {
+                        auto inst = s.addTrack (TrackKind::instrument, "AU Inst", p);
+                        auto imc = s.createEmptyMidiClip (*inst, te::TimeRange (0_tp, te::TimeDuration::fromSeconds (2.0)));
+                        imc->getSequence().addNote (60, 0_bp, 1_bd, 100, 0, nullptr);
+                    }
+                    else
+                    {
+                        s.insertPlugin (*fx, p, 0);
+                    }
+                }
+            }
+            else
+            {
+                check (false, "create " + d.name);
+            }
+        }
+
+        if (tried > 0)
+        {
+            juce::String err;
+            auto f = dir.getChildFile ("au-test.wav");
+            check (s.exportMix (f, false, err) && f.existsAsFile(), "export with " + juce::String (loaded) + " third-party plug-ins loaded " + err);
+        }
+        else
+        {
+            std::cout << "  (no third-party plug-ins on this machine)" << std::endl;
+        }
+
+        for (auto t : s.getTracks())
+            if (t->getName().startsWith ("AU "))
+                s.deleteTrack (*t);
+    }
+
     // Plug-in inserts
     auto eq = s.createBuiltIn (te::EqualiserPlugin::xmlTypeName);
     s.insertPlugin (*tracks[0], eq, 0);
@@ -369,6 +449,53 @@ inline bool runSelfTest (te::Engine& engine, juce::File dir)
         }
     }
 
+    // Audio sent to a bus, picked up by another track, ends up in the mix
+    {
+        auto src = s.addTrack (TrackKind::monoAudio, "To Bus");
+        auto dst = s.addTrack (TrackKind::stereoAudio, "From Bus");
+        edit->getTransport().setPosition (0s);
+        s.setLockImportsToTempo (false);
+        s.importAudioFile (writeTestWav (dir.getChildFile ("bus tone.wav"), 1, 2.0, 220.0), src);
+
+        for (auto t : s.getTracks())
+            if (t != src && t != dst)
+                t->setMute (true);
+
+        s.setOutputChoice (*src, Session::busChoiceID (2));
+        auto busOnly = dir.getChildFile ("bus-unheard.wav");
+        juce::String e1;
+        s.exportMix (busOnly, false, e1);
+
+        s.setInputChoice (*dst, Session::busChoiceID (2));
+        auto busHeard = dir.getChildFile ("bus-heard.wav");
+        juce::String e2;
+        s.exportMix (busHeard, false, e2);
+
+        auto peakOf = [] (const juce::File& f)
+        {
+            juce::AudioFormatManager fm;
+            fm.registerBasicFormats();
+            if (auto r = std::unique_ptr<juce::AudioFormatReader> (fm.createReaderFor (f)))
+            {
+                juce::Range<float> lv[2];
+                r->readMaxLevels (0, r->lengthInSamples, lv, 2);
+                return juce::jmax (std::abs (lv[0].getStart()), std::abs (lv[0].getEnd()), std::abs (lv[1].getStart()), std::abs (lv[1].getEnd()));
+            }
+            return -1.0f;
+        };
+
+        auto p1 = peakOf (busOnly), p2 = peakOf (busHeard);
+        check (p1 >= 0.0f && p1 < 0.001f, "audio sent to a bus nobody listens to is silent (" + juce::String (p1, 4) + ")");
+        check (p2 > 0.01f, "audio sent to Bus 3 and picked up by another track is in the export (" + juce::String (p2, 3) + ")");
+
+        for (auto t : s.getTracks())
+            t->setMute (false);
+
+        s.deleteTrack (*src);
+        s.deleteTrack (*dst);
+        s.setLockImportsToTempo (true);
+    }
+
     // Save, reopen and compare
     const int numNotes = seq.getNumNotes();
     keys->setName ("Funk Keys");
@@ -379,7 +506,7 @@ inline bool runSelfTest (te::Engine& engine, juce::File dir)
 
     if (auto e2 = s.getEdit())
     {
-        auto t2 = te::getAudioTracks (*e2);
+        auto t2 = s.getTracks();
         check (t2.size() == 5, "5 tracks after reopening");
 
         if (t2.size() == 5)
@@ -387,6 +514,7 @@ inline bool runSelfTest (te::Engine& engine, juce::File dir)
             check (Session::getKind (*t2[3]) == TrackKind::midi && Session::getKind (*t2[4]) == TrackKind::auxInput,
                    "track kinds kept after reopening");
             check (t2[2]->getName() == "Funk Keys", "track name kept");
+            check (s.getOutputChoice (*t2[4]) == Session::busChoiceID (0), "aux -> Bus 1 routing kept after reopening");
 
             te::MidiClip* reopened = nullptr;
             for (auto c : t2[2]->getClips()) if (auto m2 = dynamic_cast<te::MidiClip*> (c)) reopened = m2;
@@ -429,7 +557,7 @@ inline void takeScreenshots (MainComponent& main, const juce::File& outBase)
     s.newSong ("Demo Groove", dir);
 
     auto edit = s.getEdit();
-    auto tracks = te::getAudioTracks (*edit);
+    auto tracks = s.getTracks();
     auto& ts = edit->tempoSequence;
     s.setTempo (98.0);
 
@@ -488,6 +616,49 @@ inline void takeScreenshots (MainComponent& main, const juce::File& outBase)
     main.setView (1);
     shoot (outBase.getSiblingFile (outBase.getFileNameWithoutExtension() + "_mixer.png"));
 
+    // Plug-in windows: a built-in effect (knobs) and, if available, a third-party one (e.g. Apple AU).
+    auto snapWindow = [&outBase] (te::Plugin& p, const juce::String& suffix)
+    {
+        p.showWindowExplicitly();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (1200);
+
+        if (auto w = p.windowState->pluginWindow.get())
+        {
+            auto img = w->createComponentSnapshot (w->getLocalBounds(), true, 1.0f);
+            auto f = outBase.getSiblingFile (outBase.getFileNameWithoutExtension() + suffix);
+            f.deleteFile();
+            juce::FileOutputStream os (f);
+            juce::PNGImageFormat().writeImageToStream (img, os);
+            std::cout << "plug-in window opened: " << p.getName() << std::endl;
+        }
+        else
+        {
+            std::cout << "plug-in window did NOT open: " << p.getName() << std::endl;
+        }
+
+        p.hideWindowForShutdown();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+    };
+
+    if (auto eqPlugin = Session::getInserts (*tracks[0]).getFirst())
+        snapWindow (*eqPlugin, "_builtin_eq.png");
+
+    for (auto& d : s.engine.getPluginManager().knownPluginList.getTypes())
+    {
+        if (d.pluginFormatName == "LADSPA" || d.isInstrument)
+            continue;
+
+        std::cout << "opening third-party plug-in window: " << d.name << std::endl;
+
+        if (auto p = s.createPlugin (d))
+        {
+            s.insertPlugin (*tracks[1], p, 1);
+            snapWindow (*p, "_thirdparty_plugin.png");
+        }
+
+        break;
+    }
+
     // Detached transport: main window without it, plus the floating bar itself
     main.setTransportDetached (true);
     juce::MessageManager::getInstance()->runDispatchLoopUntil (600);
@@ -515,13 +686,13 @@ inline void takeScreenshots (MainComponent& main, const juce::File& outBase)
     main.setView (0);
     edit->getTransport().play (false);
     pump();
-    s.deleteTrack (*te::getAudioTracks (*edit)[3]);
+    s.deleteTrack (*s.getTracks()[3]);
     pump();
     edit->getUndoManager().undo();
     pump();
-    std::cout << "stress: tracks after delete+undo = " << te::getAudioTracks (*edit).size() << std::endl;
+    std::cout << "stress: tracks after delete+undo = " << s.getTracks().size() << std::endl;
 
-    for (auto t : te::getAudioTracks (*edit))
+    for (auto t : s.getTracks())
     {
         s.selection.selectOnly (t);
         pump();
@@ -549,5 +720,5 @@ inline void takeScreenshots (MainComponent& main, const juce::File& outBase)
     pump();
     main.setView (1);
     pump();
-    std::cout << "stress: reopened " << s.getSongName() << " with " << te::getAudioTracks (*s.getEdit()).size() << " tracks" << std::endl;
+    std::cout << "stress: reopened " << s.getSongName() << " with " << s.getTracks().size() << " tracks" << std::endl;
 }

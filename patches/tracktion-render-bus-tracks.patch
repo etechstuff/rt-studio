@@ -1,0 +1,18 @@
+diff --git a/modules/tracktion_engine/playback/graph/tracktion_EditNodeBuilder.cpp b/modules/tracktion_engine/playback/graph/tracktion_EditNodeBuilder.cpp
+index e379bf5..28efbb2 100644
+--- a/modules/tracktion_engine/playback/graph/tracktion_EditNodeBuilder.cpp
++++ b/modules/tracktion_engine/playback/graph/tracktion_EditNodeBuilder.cpp
+@@ -2219,7 +2219,13 @@ std::unique_ptr<tracktion::graph::Node> createNodeForEdit (Edit& edit, const Cre
+         }
+ 
+         if (auto node = createNodeForTrack (*t, params))
++        {
++            // RT Studio: bus tracks (output "none") are processed but not heard, same as live playback
++            if (auto output = getTrackOutput (*t); output != nullptr && output->outputsToNone())
++                node = makeNode<SinkNode> (std::move (node));
++
+             trackNodes.push_back (std::move (node));
++        }
+     }
+ 
+     auto sumNode = std::make_unique<SummingNode> (std::move (trackNodes));

@@ -17,6 +17,26 @@ set (CMAKE_CXX_STANDARD_REQUIRED ON)
 
 set (TE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/deps/tracktion_engine")
 
+# Small engine patches RT Studio relies on (applied once to the submodule checkout).
+foreach (patch tracktion-per-track-monitor.patch tracktion-render-bus-tracks.patch)
+    set (patchFile "${CMAKE_CURRENT_SOURCE_DIR}/patches/${patch}")
+    execute_process (COMMAND git apply --check "${patchFile}" WORKING_DIRECTORY "${TE_DIR}"
+                     RESULT_VARIABLE canApply OUTPUT_QUIET ERROR_QUIET)
+    if (canApply EQUAL 0)
+        execute_process (COMMAND git apply "${patchFile}" WORKING_DIRECTORY "${TE_DIR}" RESULT_VARIABLE applyResult)
+        if (NOT applyResult EQUAL 0)
+            message (FATAL_ERROR "Couldn't apply ${patch}")
+        endif()
+        message (STATUS "Applied engine patch ${patch}")
+    else()
+        execute_process (COMMAND git apply --reverse --check "${patchFile}" WORKING_DIRECTORY "${TE_DIR}"
+                         RESULT_VARIABLE alreadyApplied OUTPUT_QUIET ERROR_QUIET)
+        if (NOT alreadyApplied EQUAL 0)
+            message (FATAL_ERROR "Engine patch ${patch} doesn't fit this Tracktion Engine version")
+        endif()
+    endif()
+endforeach()
+
 add_subdirectory ("${TE_DIR}/modules/juce" juce_build)
 add_subdirectory ("${TE_DIR}/modules" tracktion_build)
 

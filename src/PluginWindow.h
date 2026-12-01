@@ -3,6 +3,7 @@
 // Plug-in editor window. Adapted from the Tracktion Engine examples (GPLv3).
 
 #include "Common.h"
+#include "GenericPluginEditor.h"
 
 //==============================================================================
 struct PluginEditorContent : public te::Plugin::EditorComponent
@@ -107,7 +108,13 @@ public:
     void recreateEditor()
     {
         setEditor (nullptr);
-        setEditor (plugin.createEditor());
+        auto ed = plugin.createEditor();
+
+        // Built-in effects have no screen of their own: give them console knobs.
+        if (ed == nullptr && dynamic_cast<te::ExternalPlugin*> (&plugin) == nullptr)
+            ed = std::make_unique<GenericPluginEditor> (plugin);
+
+        setEditor (std::move (ed));
     }
 
     void recreateEditorAsync()
