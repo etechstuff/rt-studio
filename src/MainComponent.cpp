@@ -475,9 +475,12 @@ juce::PopupMenu MainComponent::getMenuForIndex (int index, const juce::String&)
     }
     else if (index == 1)
     {
-        auto& um = edit->getUndoManager();
-        addMenuItem (m, "Undo " + um.getUndoDescription(), [this] { session.getEdit()->getUndoManager().undo(); }, has && um.canUndo(), false, cmd + "Z");
-        addMenuItem (m, "Redo " + um.getRedoDescription(), [this] { session.getEdit()->getUndoManager().redo(); }, has && um.canRedo(), false, "Shift+" + cmd + "Z");
+        // No song open yet (e.g. while the Mac menu bar is first built): show the items greyed out.
+        auto* um = has ? &edit->getUndoManager() : nullptr;
+        addMenuItem (m, um != nullptr ? "Undo " + um->getUndoDescription() : juce::String ("Undo"),
+                     [this] { if (auto e = session.getEdit()) e->getUndoManager().undo(); }, um != nullptr && um->canUndo(), false, cmd + "Z");
+        addMenuItem (m, um != nullptr ? "Redo " + um->getRedoDescription() : juce::String ("Redo"),
+                     [this] { if (auto e = session.getEdit()) e->getUndoManager().redo(); }, um != nullptr && um->canRedo(), false, "Shift+" + cmd + "Z");
         m.addSeparator();
         addMenuItem (m, "Delete", [this] { session.deleteSelected(); }, has, false, "Delete");
         addMenuItem (m, "Split at Playhead", [this] { session.splitSelectedAtPlayhead(); }, has, false, cmd + "T");
@@ -593,6 +596,7 @@ juce::PopupMenu MainComponent::getMenuForIndex (int index, const juce::String&)
             addMenuItem (m, "Click Only While Recording", [this]
             {
                 auto e = session.getEdit();
+                if (e == nullptr) return;
                 e->clickTrackRecordingOnly = ! e->clickTrackRecordingOnly.get();
             }, true, edit->clickTrackRecordingOnly.get());
     }
@@ -838,9 +842,6 @@ void MainComponent::checkBeforeClosing (std::function<void (bool)> callback)
 
 void MainComponent::startupOpenLastSong()
 {
-   #if JUCE_MAC
-    juce::MenuBarModel::setMacMainMenu (this);
-   #endif
 
     juce::File last (props().getValue ("rtLastSong"));
 
@@ -854,6 +855,10 @@ void MainComponent::startupOpenLastSong()
     }
 
     arrange.zoomToFit();
+
+   #if JUCE_MAC
+    juce::MenuBarModel::setMacMainMenu (this);
+   #endif
 
     if (props().getBoolValue ("rtTransportDetached", false))
         setTransportDetached (true);

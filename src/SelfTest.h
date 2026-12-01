@@ -416,6 +416,12 @@ inline void takeScreenshots (MainComponent& main, const juce::File& outBase)
     using namespace SelfTestHelpers;
     auto& s = main.getSession();
 
+    // Every menu must build with no song open (the Mac menu bar does this at start-up) and with one.
+    s.closeSong();
+    for (int i = 0; i < main.getMenuBarNames().size(); ++i)
+        main.getMenuForIndex (i, {});
+    std::cout << "menus build with no song open: OK" << std::endl;
+
     // Fresh demo song
     auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("rt-screens");
     dir.deleteRecursively();
@@ -461,6 +467,10 @@ inline void takeScreenshots (MainComponent& main, const juce::File& outBase)
         juce::FileOutputStream os (f);
         juce::PNGImageFormat().writeImageToStream (img, os);
     };
+
+    for (int i = 0; i < main.getMenuBarNames().size(); ++i)
+        main.getMenuForIndex (i, {});
+    std::cout << "menus build with a song open: OK" << std::endl;
 
     main.setView (0);
     s.selection.selectOnly (tracks[2]);
