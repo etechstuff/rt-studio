@@ -27,13 +27,30 @@ jobs:
 
       - name: Launch test (self-test, then full app start-up)
         continue-on-error: true
+        timeout-minutes: 25
         run: |
           APP="build/RTStudio_artefacts/Release/RT Studio.app/Contents/MacOS/RT Studio"
+          # Runs the app with a watchdog: if it stalls, take a stack sample (shows where it is
+          # stuck) and stop it, so the log always says what happened.
+          run_app () {
+            local name="$1" limit="$2"; shift 2
+            "$APP" "$@" > "/tmp/$name.log" 2>&1 &
+            local pid=$! waited=0
+            while kill -0 $pid 2>/dev/null && [ $waited -lt $limit ]; do sleep 5; waited=$((waited+5)); done
+            if kill -0 $pid 2>/dev/null; then
+              echo "!!! $name still running after ${limit}s - stack sample:"
+              sample $pid 3 -file "/tmp/$name.sample.txt" > /dev/null 2>&1
+              grep -v "^\s*$" "/tmp/$name.sample.txt" | head -220
+              kill -9 $pid
+            fi
+            wait $pid; echo "=== $name exit code: $? ==="
+            tail -250 "/tmp/$name.log"
+          }
           echo "=== self-test ==="
-          lldb --batch -o "process launch -- --selftest /tmp/rt-selftest" -k "thread backtrace all" -k "quit 1" -- "$APP" 2>&1 | tail -150
+          run_app selftest 420 --selftest /tmp/rt-selftest
           echo "=== app start-up + screenshots ==="
           mkdir -p shots
-          lldb --batch -o "process launch -- --screenshot $PWD/shots/rt.png" -k "thread backtrace all" -k "quit 1" -- "$APP" 2>&1 | tail -150
+          run_app screenshots 300 --screenshot "$PWD/shots/rt.png"
           ls -la shots || true
           echo "=== crash reports ==="
           ls -t ~/Library/Logs/DiagnosticReports/ 2>/dev/null | head

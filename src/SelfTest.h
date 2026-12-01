@@ -382,6 +382,7 @@ inline bool runSelfTest (te::Engine& engine, juce::File dir)
         {
             juce::String err;
             auto f = dir.getChildFile ("au-test.wav");
+            std::cout << "  ...exporting with third-party plug-ins" << std::endl;
             check (s.exportMix (f, false, err) && f.existsAsFile(), "export with " + juce::String (loaded) + " third-party plug-ins loaded " + err);
         }
         else
